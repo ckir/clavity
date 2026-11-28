@@ -248,10 +248,14 @@ Describe 'test-count workflow wiring' {
     }
 
     Context 'inputs' {
-        It 'ci-dotnet.yml is callable and declares no inputs' {
+        It 'ci-dotnet.yml declares only canonical_only (boolean, default false)' {
             $doc = Use-Workflow 'ci-dotnet.yml'
             Test-Key $doc 'on', 'workflow_call' | Should -BeTrue -Because 'the workflow must be callable'
-            Test-Key $doc 'on', 'workflow_call', 'inputs' | Should -BeFalse
+            (Get-Keys (Get-Key $doc 'on', 'workflow_call', 'inputs')) | Should -Be @('canonical_only')
+            Get-Key $doc 'on', 'workflow_call', 'inputs', 'canonical_only', 'type' | Should -BeExactly 'boolean'
+            $d = Get-Key $doc 'on', 'workflow_call', 'inputs', 'canonical_only', 'default'
+            $d | Should -BeOfType [bool]
+            $d | Should -BeFalse
         }
         It 'ci-classic.yml declares only canonical_only (boolean, default false)' {
             $doc = Use-Workflow 'ci-classic.yml'
@@ -272,9 +276,12 @@ Describe 'test-count workflow wiring' {
             Test-Key $doc 'on', 'workflow_call', 'inputs', 'concurrency_scope', 'default' | Should -BeTrue
             Get-Key $doc 'on', 'workflow_call', 'inputs', 'concurrency_scope', 'default' | Should -BeExactly ''
         }
-        It 'test-count.yml calls dotnet with no inputs' {
+        It 'test-count.yml calls dotnet with exactly canonical_only: true' {
             $doc = Use-Workflow 'test-count.yml'
-            Test-Key $doc 'jobs', 'dotnet', 'with' | Should -BeFalse
+            (Get-Keys (Get-Key $doc 'jobs', 'dotnet', 'with')) | Should -Be @('canonical_only')
+            $v = Get-Key $doc 'jobs', 'dotnet', 'with', 'canonical_only'
+            $v | Should -BeOfType [bool]
+            $v | Should -BeTrue
         }
         It 'test-count.yml calls classic with exactly canonical_only: true' {
             $doc = Use-Workflow 'test-count.yml'
@@ -403,6 +410,69 @@ Describe 'test-count workflow wiring' {
             $doc = Use-Workflow $Wf
             Test-Key $doc 'jobs', $Job | Should -BeTrue -Because "$Wf must still have job $Job"
             Test-Key $doc 'jobs', $Job, 'if' | Should -BeFalse -Because 'a canonical job always runs, counted or not'
+        }
+        # The Linux lane (ROADMAP section 112): the dotnet tests that begin `if (OperatingSystem.IsWindows()) return;` pass vacuously on the
+        # Windows job, so this job runs them. It is not canonical (no count, skipped on a snapshot), so these rows pin what makes it a real
+        # gate rather than a decoration. Run text is read with comment lines removed: a commented-out check must not satisfy a row.
+        It 'ci-dotnet.yml test-linux is a bounded ubuntu job' {
+            $doc = Use-Workflow 'ci-dotnet.yml'
+            Test-Key $doc 'jobs', 'test-linux' | Should -BeTrue -Because 'section 112: the dotnet suites run on Linux'
+            Get-Key $doc 'jobs', 'test-linux', 'runs-on' | Should -BeExactly 'ubuntu-latest'
+            $t = Get-Key $doc 'jobs', 'test-linux', 'timeout-minutes'
+            ($t -is [long] -or $t -is [int]) | Should -BeTrue -Because 'timeout-minutes must be a number so a hung test cannot hold a runner for the 6 h default'
+            $t | Should -BeGreaterOrEqual 1
+            $t | Should -BeLessOrEqual 45 -Because 'merge-gate.yml waits at most 45 minutes for its siblings'
+            Test-Key $doc 'jobs', 'test-linux', 'continue-on-error' | Should -BeFalse -Because 'a red Linux lane must fail the check'
+            Get-Key $doc 'jobs', 'test-linux', 'if' | Should -BeExactly (Expr '!inputs.canonical_only')
+            Get-Key $doc 'jobs', 'test-linux', 'defaults', 'run', 'working-directory' | Should -BeExactly 'clavity-dotnet' -Because 'without it just would run the root justfile'
+        }
+        It 'ci-dotnet.yml test-linux verifies the just archive before unpacking it' {
+            $doc = Use-Workflow 'ci-dotnet.yml'
+            $step = @(Get-Key $doc 'jobs', 'test-linux', 'steps') | Where-Object { (Get-Key $_ 'name') -ceq 'Install just' }
+            @($step).Count | Should -Be 1 -Because 'the lane has exactly one Install just step'
+            Get-Key $step 'shell' | Should -BeExactly 'bash'
+            Test-Key $step 'if' | Should -BeFalse
+            Test-Key $step 'continue-on-error' | Should -BeFalse
+            Test-Key $step 'working-directory' | Should -BeFalse
+            (Get-Key $step 'env', 'JUST_SHA256') | Should -Match '^[0-9a-f]{64}$'
+            (Get-Key $step 'env', 'JUST_VERSION') | Should -Not -BeNullOrEmpty
+            # The step's executable lines, comments dropped and backslash continuations joined, pinned EXACTLY and case-sensitively. This
+            # is the only place the download is verified before it is trusted, so every line matters: a mutant that hashes another file,
+            # unpacks another archive, drops --fail, hardcodes the version, deletes the exit, or publishes the directory to PATH before the
+            # oracle must turn this row red (measured with 20 mutants, ROADMAP section 112).
+            $raw = @((Get-Key $step 'run') -split "`n" | Where-Object { $_.Trim() -ne '' -and $_.TrimStart() -notmatch '^#' } | ForEach-Object { $_.Trim() })
+            $active = New-Object System.Collections.Generic.List[string]
+            for ($n = 0; $n -lt $raw.Count; $n++) {
+                $line = $raw[$n]
+                while ($line.EndsWith('\') -and ($n + 1) -lt $raw.Count) { $n++; $line = $line.Substring(0, $line.Length - 1).TrimEnd() + ' ' + $raw[$n] }
+                $active.Add($line)
+            }
+            $expected = @(
+                'set -euo pipefail'
+                'archive="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"'
+                'dest="$RUNNER_TEMP/just-bin"'
+                'mkdir -p "$dest"'
+                'curl --fail --silent --show-error --location --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/$archive" "https://github.com/casey/just/releases/download/${JUST_VERSION}/${archive}"'
+                'echo "${JUST_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict -'
+                'tar -xzf "$RUNNER_TEMP/$archive" -C "$dest" just'
+                'v="$("$dest/just" --version)"'
+                '[ "$v" = "just ${JUST_VERSION}" ] || { echo "just install failed: got ''$v''"; exit 1; }'
+                'echo "$dest" >> "$GITHUB_PATH"'
+                'echo "$v"'
+            )
+            ($active -join "`n") | Should -BeExactly ($expected -join "`n") -Because 'the digest check, the unpack and the version oracle are one exact sequence; the directory reaches PATH only after the oracle passes'
+        }
+        It 'ci-dotnet.yml test-linux runs the same recipe as the Windows job' {
+            $doc = Use-Workflow 'ci-dotnet.yml'
+            $steps = @(Get-Key $doc 'jobs', 'test-linux', 'steps')
+            $i = @(0..($steps.Count - 1) | Where-Object { (Get-Key $steps[$_] 'name') -ceq 'Install just' })
+            $r = @(0..($steps.Count - 1) | Where-Object { (Get-Key $steps[$_] 'run') -ceq 'just test' })
+            $i.Count | Should -Be 1
+            $r.Count | Should -Be 1 -Because 'just test is the one definition of the dotnet tests'
+            $r[0] | Should -BeGreaterThan $i[0]
+            Test-Key $steps[$r[0]] 'if' | Should -BeFalse
+            Test-Key $steps[$r[0]] 'continue-on-error' | Should -BeFalse
+            Test-Key $steps[$r[0]] 'working-directory' | Should -BeFalse -Because 'a step-level working-directory would override the job default and run the root justfile'
         }
         It 'ci-classic.yml check matrix drops windows when canonical_only' {
             $doc = Use-Workflow 'ci-classic.yml'

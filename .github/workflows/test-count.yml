@@ -24,6 +24,8 @@ jobs:
   dotnet:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci-dotnet.yml
+    with:
+      canonical_only: true
   classic:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci-classic.yml
