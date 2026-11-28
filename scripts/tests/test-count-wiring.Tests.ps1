@@ -411,6 +411,17 @@ Describe 'test-count workflow wiring' {
             Test-Key $doc 'jobs', $Job | Should -BeTrue -Because "$Wf must still have job $Job"
             Test-Key $doc 'jobs', $Job, 'if' | Should -BeFalse -Because 'a canonical job always runs, counted or not'
         }
+        # A canonical job that needs a non-canonical one is skipped with it on a canonical_only run, and its counts vanish from the publish.
+        It '<Wf> canonical job <Job> needs no non-canonical job' -ForEach @(
+            @{ Wf = 'ci-dotnet.yml'; Job = 'test'; Canonical = @('test') }
+            @{ Wf = 'ci-classic.yml'; Job = 'check'; Canonical = @('check') }
+            @{ Wf = 'ci-scripts.yml'; Job = 'dev-scripts'; Canonical = @('dev-scripts', 'review-relay-extension') }
+            @{ Wf = 'ci-scripts.yml'; Job = 'review-relay-extension'; Canonical = @('dev-scripts', 'review-relay-extension') }
+        ) {
+            $doc = Use-Workflow $Wf
+            $needs = @(Get-Key $doc 'jobs', $Job, 'needs')
+            @($needs | Where-Object { $_ -and ($Canonical -cnotcontains [string]$_) }) | Should -BeNullOrEmpty -Because "canonical job $Job of $Wf must not depend on a job that is skipped on a canonical_only run"
+        }
         # The Linux lane (ROADMAP section 112): the dotnet tests that begin `if (OperatingSystem.IsWindows()) return;` pass vacuously on the
         # Windows job, so this job runs them. It is not canonical (no count, skipped on a snapshot), so these rows pin what makes it a real
         # gate rather than a decoration. Run text is read with comment lines removed: a commented-out check must not satisfy a row.
@@ -421,7 +432,12 @@ Describe 'test-count workflow wiring' {
             $t = Get-Key $doc 'jobs', 'test-linux', 'timeout-minutes'
             ($t -is [long] -or $t -is [int]) | Should -BeTrue -Because 'timeout-minutes must be a number so a hung test cannot hold a runner for the 6 h default'
             $t | Should -BeGreaterOrEqual 1
-            $t | Should -BeLessOrEqual 45 -Because 'merge-gate.yml waits at most 45 minutes for its siblings'
+            # The bound is READ from merge-gate.yml, not copied: the gate waits `deadline=$(( $(date +%s) + N ))` seconds for its siblings, and a
+            # lane whose own timeout outlives that wait would hold the gate open past its deadline.
+            $gate = [IO.File]::ReadAllText((Join-Path $script:Root '.github/workflows/merge-gate.yml'))
+            $m = [regex]::Match($gate, 'deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)')
+            $m.Success | Should -BeTrue -Because 'merge-gate.yml must still state its wait budget as deadline=$(( $(date +%s) + N ))'
+            ($t * 60) | Should -BeLessOrEqual ([int]$m.Groups[1].Value) -Because 'test-linux must finish inside the budget merge-gate.yml waits for'
             Test-Key $doc 'jobs', 'test-linux', 'continue-on-error' | Should -BeFalse -Because 'a red Linux lane must fail the check'
             Get-Key $doc 'jobs', 'test-linux', 'if' | Should -BeExactly (Expr '!inputs.canonical_only')
             Get-Key $doc 'jobs', 'test-linux', 'defaults', 'run', 'working-directory' | Should -BeExactly 'clavity-dotnet' -Because 'without it just would run the root justfile'
@@ -478,10 +494,32 @@ Describe 'test-count workflow wiring' {
             $r = @(0..($steps.Count - 1) | Where-Object { (Get-Key $steps[$_] 'run') -ceq 'just test' })
             $i.Count | Should -Be 1
             $r.Count | Should -Be 1 -Because 'just test is the one definition of the dotnet tests'
-            $r[0] | Should -BeGreaterThan $i[0]
+            $r[0] | Should -Be ($i[0] + 1) -Because 'just test must run IMMEDIATELY after the verified install: a step in between could replace the checked binary'
             Test-Key $steps[$r[0]] 'if' | Should -BeFalse
             Test-Key $steps[$r[0]] 'continue-on-error' | Should -BeFalse
             Test-Key $steps[$r[0]] 'working-directory' | Should -BeFalse -Because 'a step-level working-directory would override the job default and run the root justfile'
+        }
+        It 'ci-dotnet.yml test-linux sets no environment that redirects just or bash' {
+            $doc = Use-Workflow 'ci-dotnet.yml'
+            $steps = @(Get-Key $doc 'jobs', 'test-linux', 'steps')
+            $r = @(0..($steps.Count - 1) | Where-Object { (Get-Key $steps[$_] 'run') -ceq 'just test' })
+            $r.Count | Should -Be 1
+            # The only env the lane may carry is the Install just step's own JUST_VERSION and JUST_SHA256: anything else at the workflow, the job
+            # or the just test step could repoint just (JUST_JUSTFILE), make bash source a file (BASH_ENV, ENV) or shadow the checked binary (PATH).
+            Test-Key $doc 'env' | Should -BeFalse -Because 'a workflow-level env reaches test-linux'
+            Test-Key $doc 'jobs', 'test-linux', 'env' | Should -BeFalse -Because 'a job-level env reaches every step, including the install and the test run'
+            Test-Key $steps[$r[0]] 'env' | Should -BeFalse -Because 'the just test step runs the checked binary and needs no environment'
+            Test-Key $doc 'jobs', 'test-linux', 'defaults', 'run', 'shell' | Should -BeFalse -Because 'a default shell would change how every run text is read'
+        }
+        It 'ci-dotnet.yml still triggers on push to main and on pull_request for its own paths' {
+            $doc = Use-Workflow 'ci-dotnet.yml'
+            Test-Key $doc 'on', 'workflow_call' | Should -BeTrue
+            @(Get-Key $doc 'on', 'push', 'branches') | Should -Contain 'main'
+            foreach ($ev in 'push', 'pull_request') {
+                $paths = @(Get-Key $doc 'on', $ev, 'paths')
+                $paths | Should -Contain 'clavity-dotnet/**' -Because "$ev must fire for a dotnet change, or the Linux lane never gates a pull request"
+                $paths | Should -Contain '.github/workflows/ci-dotnet.yml' -Because "$ev must fire when the workflow itself changes"
+            }
         }
         It 'ci-classic.yml check matrix drops windows when canonical_only' {
             $doc = Use-Workflow 'ci-classic.yml'
