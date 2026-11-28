@@ -4346,7 +4346,9 @@ Linux proxy (`strace -ff -e trace=execve` over the real hooks, 82 rows plus a de
 
 ### §83 — The parallel lanes are unmeasured on Windows, and CI does not use them
 
-**Status:** IMPLEMENTED 2026-10-29 - measured on `windows-latest`; the Windows `dev-scripts` job now runs `scripts/run-pester-parallel.ps1` like the Linux job (branch `ci/s83-windows-parallel-measure`, PR #48). Previous status: OPEN 2026-10-28 - measured on a local Windows box (not a `windows-latest` runner) - CI wiring still OPEN; `.github/workflows/ci-scripts.yml` still ran one `Invoke-Pester scripts/tests`
+**Status:** SHIPPED 2026-11-28 - merged to `main` (PR #48 merged, `bd9598c3`) and released; the entry still read IMPLEMENTED after the merge.
+**Released:** clavity-v27
+> **Previous status:** IMPLEMENTED 2026-10-29 - measured on `windows-latest`; the Windows `dev-scripts` job now runs `scripts/run-pester-parallel.ps1` like the Linux job (branch `ci/s83-windows-parallel-measure`, PR #48). Previous status: OPEN 2026-10-28 - measured on a local Windows box (not a `windows-latest` runner) - CI wiring still OPEN; `.github/workflows/ci-scripts.yml` still ran one `Invoke-Pester scripts/tests`
 
 `windows-latest` has fewer cores and slower process creation than the 8-core Linux box used in §81, and per-file start-up was the dominant overhead there (2.2x), so the Linux speed-ups are not a forecast for CI. `ForEach-Object -Parallel` needs PowerShell 7 (not Windows PowerShell 5.1). The CI sweep also runs checks the runner does not reproduce: that every container ran, that the registration oracle (`test-suite-registration.Tests.ps1`) ran, and a total-count floor. Before wiring the runner into CI: measure it on a Windows runner, and either port those three checks into it or keep the single-process sweep as the gate and use the lanes for the agent inner loop only.
 
@@ -4391,7 +4393,9 @@ So on the CLI path an unfinished return is recognisable by `tool_response.backgr
 
 ### §86 — The inconclusive-return path's process allowance (+1) is unmeasured on Windows
 
-**Status:** IMPLEMENTED 2026-10-28 - measured on Windows: the notice path adds 2 processes, not 1 (70 against 68); the row's `-Max` is now `PostMcp + 2`, built on branch `measure/windows-session`
+**Status:** SHIPPED 2026-11-28 - merged to `main` (PR #43 merged, `d5951ca3`) and released; the entry still read IMPLEMENTED after the merge.
+**Released:** clavity-v27
+> **Previous status:** IMPLEMENTED 2026-10-28 - measured on Windows: the notice path adds 2 processes, not 1 (70 against 68); the row's `-Max` is now `PostMcp + 2`, built on branch `measure/windows-session`
 > **Previous status:** OPEN 2026-10-12 - proven only by a Linux strace proxy (44 -> 45 successful execs); next step: run scripts/tests/hook-spawn-budget.Tests.ps1 on Windows and, if the row differs, set its -Max to the measured count
 
 The row `PINNED consult: MCP agy_ask, inconclusive return (after its pre)` in `scripts/tests/hook-spawn-budget.Rows.ps1` allows `$script:ConsultPin.PostMcp + 1` processes: the one extra is the `jq -nc` inside `emit`, the only process the notice path adds. That suite counts through a Windows Job Object and cannot run on Linux, so the allowance rests on an `strace -ff` count of the real hook (normal return 44, backgrounded return 45, repeated twice, 2026-10-12). Related: section 82 (that suite has also never run under parallel load on Windows).
@@ -4575,7 +4579,9 @@ Reported by the owner from a parallel session that drives the `flux` project: th
 
 ### §103 — The folder lock key does not resolve a `subst` drive or a UNC alias of the same folder (split out of §101)
 
-**Status:** IMPLEMENTED 2026-10-28 - on Windows the key now follows the link walk with the kernel's final path (`GetFinalPathNameByHandle`), and a loopback admin share is mapped back to its drive; measured on `windows-latest`, see "Built" below
+**Status:** SHIPPED 2026-11-28 - merged to `main` (PR #47 merged, `0c378b7b`) and released; the entry still read IMPLEMENTED after the merge.
+**Released:** clavity-v27
+> **Previous status:** IMPLEMENTED 2026-10-28 - on Windows the key now follows the link walk with the kernel's final path (`GetFinalPathNameByHandle`), and a loopback admin share is mapped back to its drive; measured on `windows-latest`, see "Built" below
 > **Previous status:** OPEN 2026-10-28 - measured on Windows: junctions and symlinks give the same key, a `subst` drive and a UNC path give a different one, so a second `clavity-ls start` through either spelling is not refused
 
 Section 101 said Windows junctions and mapped or UNC aliases "were NOT measured". Measured 2026-10-28 (Windows 11, non-elevated, the real `FolderKey.cs` compiled with `Add-Type`, `Canonical(folder, ignoreCase: true)`; controls: a lower-case spelling and a trailing slash of the real path give the SAME key, a sibling folder gives a DIFFERENT one). Same key as the real folder: a junction as a PARENT component (`T\jct\repo`, `jct` -> `T\real`), a junction as the LAST component, and a symbolic link (creation worked without elevation on this box). NOT resolved: `subst Q: T\real` then `Q:\repo` keys as `Q:\REPO`, and `\\localhost\C$\...` (reachable without elevation) keys as `\\LOCALHOST\C$\...`. Neither is a reparse point that `DirectoryInfo.LinkTarget` reports (a `subst` drive is a DOS device mapping, a UNC path is another namespace), so the lock file names differ and two Claudes can run in one folder, which is what section 101 set out to prevent.
@@ -4586,7 +4592,9 @@ Fix shape (not chosen): resolve the final path of an opened directory handle (`G
 
 ### §104 — The session-start notice "N unrecognised seams are not shown" grows with every off-convention seam and is never cleared (split out of §88)
 
-**Status:** IMPLEMENTED 2026-10-29 - new seams are born recognised (the four discipline skills now name the seam file with the discipline word) and the remainder line is shorter but keeps its instruction; the seams already on disk stay counted, and what rank 2 lists is unchanged (branch `fix/s104-seam-keyword`)
+**Status:** SHIPPED 2026-11-28 - merged to `main` (PR #55 merged, `6f8be1fb`) and released; the entry still read IMPLEMENTED after the merge.
+**Released:** clavity-v28
+> **Previous status:** IMPLEMENTED 2026-10-29 - new seams are born recognised (the four discipline skills now name the seam file with the discipline word) and the remainder line is shorter but keeps its instruction; the seams already on disk stay counted, and what rank 2 lists is unchanged (branch `fix/s104-seam-keyword`)
 > **Previous status:** OPEN 2026-10-29 - raised by the AGY-FIRST consult on §88; the owner asked for a tracked entry; no option chosen
 
 `agy-consult-recovery.sh` prints `<N> unrecognised seams are not shown. If you are resuming work you cannot see listed above, list .clavity/seams/ yourself before starting.` on every SessionStart (`clavity-dotnet/plugin/hooks/agy-consult-recovery.sh:256`). Measured 2026-10-29 on this repository: 1098 `.md` seams, 155 `-reply`, 714 with a recognised token, 229 off-convention (no token, so no marker can conclude them; the notice said 228 at the start of that session). The count only rises: seams cannot be archived without breaking 75 path citations (§88), so the line is permanent context noise here, and it grows with each new off-convention seam. It is a context cost, not a time cost.
@@ -4599,7 +4607,9 @@ Safe routes, from the §88 consult (none chosen): (1) make the skills write thei
 
 ### §105 — `clavity-ls start --profile <name>` sets up and launches Claude under an agent-profile profile
 
-**Status:** IMPLEMENTED 2026-11-03 - `start <folder> --profile <name>` creates the profile with `agent-profile`, installs `clavity` and `superpowers` into it, and launches Claude with `CLAUDE_CONFIG_DIR` set (branch `feat/start-profile`; commits `ceac8de0` parse, `d9a6bfb6` + `c0d49450` ProfileJson readers, `3b13eb91` ProfileSetup, `8bc25a1c` + `949164d1` StartFlow wiring and bounded RunCaptured)
+**Status:** SHIPPED 2026-11-28 - merged to `main` (PR #93 merged, `5a301cd1`) and released; the entry still read IMPLEMENTED after the merge.
+**Released:** clavity-v29
+> **Previous status:** IMPLEMENTED 2026-11-03 - `start <folder> --profile <name>` creates the profile with `agent-profile`, installs `clavity` and `superpowers` into it, and launches Claude with `CLAUDE_CONFIG_DIR` set (branch `feat/start-profile`; commits `ceac8de0` parse, `d9a6bfb6` + `c0d49450` ProfileJson readers, `3b13eb91` ProfileSetup, `8bc25a1c` + `949164d1` StartFlow wiring and bounded RunCaptured)
 
 Spec: `docs/superpowers/specs/2026-11-03-start-profile-design.md`. Panel history: 3 agy rounds, not GREEN, builder check clean.
 
