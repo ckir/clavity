@@ -4549,10 +4549,12 @@ Fix shape (not chosen here): a fixed-width, time-ordered stamp - UTC `yyyyMMdd-H
 
 ### §100 — Windows process-count pins and one spawn-budget row were never run on Windows, and BSD `date`/`find -mmin` were never run on a Mac (formerly buried in §70 and §75)
 
-**Status:** OPEN 2026-10-28 - the Windows half is done on branch `measure/windows-session` (pins lowered to the measured counts, the snooze row measured at its limit of 9); only the BSD `date`/`find -mmin` check on a Mac remains, and it cannot be done without a Mac
+**Status:** SHIPPED 2026-11-28 - the Windows half merged in `d5951ca3` (PR #43) and was released; the BSD check that needs a Mac is now section 123.
+**Released:** clavity-v27
+> **Previous status:** OPEN 2026-10-28 - the Windows half is done on branch `measure/windows-session` (pins lowered to the measured counts, the snooze row measured at its limit of 9); only the BSD `date`/`find -mmin` check on a Mac remains, and it cannot be done without a Mac
 > **Previous status:** OPEN 2026-10-27 - split out of sections 70 and 75 when they were marked SHIPPED; next step: one run of `scripts/tests/hook-spawn-budget.Tests.ps1` on the owner's Windows box, together with section 86
 
-Two measurements the shipped fixes left behind, each stated as the entry that built the fix recorded it. (1) From section 70: the WINDOWS process counts. `$ConsultPin` in `scripts/tests/hook-spawn-budget.Rows.ps1` was NOT lowered, because the budget suite runs on Windows only, a pin below the real count would turn red there, and an agy projection of "111 to 54" was inferred (2 Windows processes per external command) and withdrawn. The pins are ceilings, so the suite stays green; re-pin them from a Windows run. (2) From section 75: the Windows spawn-budget row `worst: snooze expired + 16 recent entries` was not run, and BSD `date`/`find -mmin` semantics are read from documentation and shimmed, not run on a Mac (the snooze age now uses `find -mmin -10080`). The Windows part rides the same run as section 86; the Mac part needs a Mac (section 75 recorded that none was available), so it may be closed by ruling if no Mac is ever available.
+Two measurements the shipped fixes left behind, each stated as the entry that built the fix recorded it. (1) From section 70: the WINDOWS process counts. `$ConsultPin` in `scripts/tests/hook-spawn-budget.Rows.ps1` was NOT lowered, because the budget suite runs on Windows only, a pin below the real count would turn red there, and an agy projection of "111 to 54" was inferred (2 Windows processes per external command) and withdrawn. The pins are ceilings, so the suite stays green; re-pin them from a Windows run. (2) From section 75: the Windows spawn-budget row `worst: snooze expired + 16 recent entries` was not run, and BSD `date`/`find -mmin` semantics are read from documentation and shimmed, not run on a Mac (the snooze age now uses `find -mmin -10080`). The Windows part rode the same run as section 86. The Mac part moved to section 123.
 
 **MEASURED 2026-10-28 (Windows 11, non-elevated; 3 runs per row, identical; boot 2).** `$ConsultPin` was re-pinned from the run, replacing the inferred ceilings: PreMcp 111 -> 65, PreAsk 114 -> 68, PreSend 117 -> 71, PostMcp 114 -> 68, PostAsk 117 -> 71, PostAwait 126 -> 80 (the agy projection of "111 to 54" in section 70 was wrong; 65 is the measurement). The whole suite was then run serially twice with the new pins: 169 passed, 0 failed, 583.5 s and 569.3 s. The row `worst: snooze expired + 16 recent entries` ran and spawns exactly 9 processes, its `-Max 9`, so it has no slack. Background load was uncontrolled (other terminals and the agy tab were open; Defender and indexing were not looked at).
 
@@ -4725,6 +4727,14 @@ On macOS (Terminal.app opens a window) and with some Linux `CLAVITY_TERMINAL` co
 **Status:** OPEN 2026-11-28 - measured: `Lost_claim_with_the_claim_absent_...` and `Lost_claim_with_gaveup_present_...` each burn the full 6 s dwell of the open-stdin probe (`PosixScriptRunTests.cs`, `RunWaitProbe`).
 
 The probe proves "the script waited" only by letting its 60 x 0.1 s dwell run out, and a shorter dwell would make the does-not-wait tests flaky on a slow start. Decide when picked up: stream the script's stdout and close stdin as soon as "Press Enter to close." appears, so the positive tests finish in milliseconds and the negative ones still prove the absence of a wait.
+
+### §123 — BSD `find -mmin` and bash 3.2 `date +%s` were never run on a Mac (formerly §100)
+
+**Status:** OPEN 2026-11-28 - headless, so a GitHub `macos-latest` probe on a throwaway branch can close it without the owner's Mac; deferred past the release.
+
+Split out of section 100 when its Windows half shipped. Two lines of `agy-autotrain/hooks/agy-curate-nudge.sh` are read from documentation and shimmed, never run on a Mac: the snooze age check `find -L "$SNOOZE" -mmin -10080` (BSD `find`), and the `now=$(date +%s)` fallback taken under bash 3.2, the macOS system bash (the branch is chosen by `CLAVITY_HOOK_BASH3` and `BASH_VERSINFO`). The two-line probe needs no desktop session.
+
+How it closes. A passing probe ships nothing, so it closes this entry with CLOSED-BY-RULING (the evidence is the `macos-latest` run id; the reopen condition is a change to either line) and a `- **§123` bullet under Non-goals, never SHIPPED against a throwaway-branch sha that would be gone. If the owner declines a probe, fold it into section 114 as a bullet naming the two lines and close this entry KILLED with the reason "folded into §114".
 
 ### §124 — Leftovers of the script-suite parity work (formerly §93)
 
