@@ -441,17 +441,20 @@ Describe 'test-count workflow wiring' {
             # unpacks another archive, drops --fail, hardcodes the version, deletes the exit, or publishes the directory to PATH before the
             # oracle must turn this row red (measured with 20 mutants, ROADMAP section 112).
             # Walk the physical lines the way bash reads them: a blank line or a whole-line `#` comment is skipped (a comment never
-            # continues on a trailing `\`), and a line that ends in a backslash is joined with the NEXT PHYSICAL line whatever that line is
-            # (so a comment, a blank line or a trailing space after the backslash leaves a line that no longer matches the pin).
+            # continues on a trailing `\`), and a line that ends in WHITESPACE + a backslash is joined with the NEXT PHYSICAL line whatever
+            # that line is. A backslash with no whitespace before it is NOT joined: bash would glue the two lines with no separator
+            # (`"$v"\` then `=\` is one word), so leaving it unjoined makes it differ from the pin. Only spaces and tabs are trimmed
+            # (never a carriage return or a non-breaking space, which bash treats as part of a word).
+            $ws = [char[]]@(' ', "`t")
             $text = [string](Get-Key $step 'run')
             $text.Contains('${{') | Should -BeFalse -Because 'an expression expands before bash parses the script, so a multi-line value could break out of a comment; pass values through env'
             $phys = @($text -replace "`r`n", "`n" -split "`n")
             $active = New-Object System.Collections.Generic.List[string]
             for ($n = 0; $n -lt $phys.Count; $n++) {
-                $l = $phys[$n].TrimStart()
-                if ($l.Trim() -eq '' -or $l -match '^#') { continue }
-                while ($l.EndsWith('\') -and ($n + 1) -lt $phys.Count) { $n++; $l = $l.Substring(0, $l.Length - 1).TrimEnd() + ' ' + $phys[$n].Trim() }
-                $active.Add($l.Trim())
+                $l = $phys[$n].TrimStart($ws)
+                if ($l.Trim($ws) -eq '' -or $l -match '^#') { continue }
+                while ($l -match '[ \t]+\\$' -and ($n + 1) -lt $phys.Count) { $n++; $l = ($l -replace '[ \t]+\\$', '') + ' ' + $phys[$n].TrimStart($ws) }
+                $active.Add($l.Trim($ws))
             }
             $expected = @(
                 'set -euo pipefail'
