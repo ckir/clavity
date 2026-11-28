@@ -18,6 +18,12 @@ on:
       - '.github/workflows/ci-dotnet.yml'
       - '.github/workflows/build-dotnet.yml'
   workflow_call:
+    inputs:
+      canonical_only:
+        description: 'Run only the canonical (windows) test job; skip the extra Linux lane'
+        type: boolean
+        required: false
+        default: false
     outputs:
       dotnet_ls_passed:
         description: 'Tests passed in Clavity.Ls.Tests'
@@ -82,3 +88,41 @@ jobs:
         run: |
           & scripts/emit-test-count.ps1 -Suite dotnet_ls -Path (Join-Path $env:RUNNER_TEMP 'dotnet-test.log')
           & scripts/emit-test-count.ps1 -Suite dotnet_integration -Path (Join-Path $env:RUNNER_TEMP 'dotnet-test.log')
+
+  # The dotnet tests that begin `if (OperatingSystem.IsWindows()) return;` pass vacuously on the Windows job above; this lane runs them
+  # (ROADMAP section 112). It is NOT canonical: it emits no test count (the badge stays the single Windows job) and is skipped on the
+  # main-only test-count snapshot (scripts/tests/test-count-wiring.Tests.ps1 requires that gate for every non-canonical job).
+  test-linux:
+    if: ${{ !inputs.canonical_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: clavity-dotnet
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build
+      - name: Install just
+        shell: bash
+        # `just` is not preinstalled on ubuntu-latest and there is no choco. A pinned release archive, its SHA-256 checked BEFORE it is
+        # unpacked, and `just --version` as the oracle (same idea as the Windows job's step, with an integrity check instead of a feed).
+        env:
+          JUST_VERSION: '1.59.0'
+          JUST_SHA256: '409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e'
+        run: |
+          set -euo pipefail
+          archive="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          dest="$RUNNER_TEMP/just-bin"
+          mkdir -p "$dest"
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
+            -o "$RUNNER_TEMP/$archive" "https://github.com/casey/just/releases/download/${JUST_VERSION}/${archive}"
+          echo "${JUST_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$dest" just
+          v="$("$dest/just" --version)"
+          [ "$v" = "just ${JUST_VERSION}" ] || { echo "just install failed: got '$v'"; exit 1; }
+          echo "$dest" >> "$GITHUB_PATH"
+          echo "$v"
+      - run: just test
