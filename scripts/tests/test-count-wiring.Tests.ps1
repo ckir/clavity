@@ -440,13 +440,10 @@ Describe 'test-count workflow wiring' {
             # is the only place the download is verified before it is trusted, so every line matters: a mutant that hashes another file,
             # unpacks another archive, drops --fail, hardcodes the version, deletes the exit, or publishes the directory to PATH before the
             # oracle must turn this row red (measured with 20 mutants, ROADMAP section 112).
-            $raw = @((Get-Key $step 'run') -split "`n" | Where-Object { $_.Trim() -ne '' -and $_.TrimStart() -notmatch '^#' } | ForEach-Object { $_.Trim() })
-            $active = New-Object System.Collections.Generic.List[string]
-            for ($n = 0; $n -lt $raw.Count; $n++) {
-                $line = $raw[$n]
-                while ($line.EndsWith('\') -and ($n + 1) -lt $raw.Count) { $n++; $line = $line.Substring(0, $line.Length - 1).TrimEnd() + ' ' + $raw[$n] }
-                $active.Add($line)
-            }
+            # Join backslash-newline continuations FIRST (bash removes them before it looks for a `#`), then drop blank and whole-line
+            # comment lines. A comment, a blank line or a trailing space after a `\` therefore leaves a line that no longer matches.
+            $joined = [regex]::Replace(((Get-Key $step 'run') -replace "`r`n", "`n"), '[ \t]+\\\n[ \t]*', ' ')
+            $active = @($joined -split "`n" | Where-Object { $_.Trim() -ne '' -and $_.TrimStart() -notmatch '^#' } | ForEach-Object { $_.Trim() })
             $expected = @(
                 'set -euo pipefail'
                 'archive="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"'
