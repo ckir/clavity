@@ -4628,14 +4628,13 @@ Spec: `docs/superpowers/specs/2026-11-03-start-profile-design.md`. Panel history
 
 ### §107 — Findings from the 2026-11-04 repo review that were deliberately not fixed
 
-**Status:** OPEN 2026-11-04 - each item below was reviewed, verified where stated, and left out of the fix commits on purpose. Pick them up individually.
+**Status:** CLOSED-BY-RULING 2026-11-28 - closed by ruling, see Non-goals / accepted limitations
+> **Previous status:** OPEN 2026-11-04 - each item below was reviewed, verified where stated, and left out of the fix commits on purpose. Pick them up individually.
 
 - ~~`ProfileSetup` takes the per-profile lock AFTER `agent-profile claude create` and waits `NetworkTimeout` for it, although a holder can run about four network steps. Measurement on file (§105) shows concurrent creates are safe, and ten tests pin create-before-lock, so only the wait length is open.~~ Closed 2026-11-18: a second run now waits `ProfileSetup.LockWait`, the sum of every timeout `Configure` can spend under the lock (690 s today, not 120 s: a holder runs `doctor` plus, per plugin, three local and two network steps) plus a 60 s margin for the process-exit slack `BoundedProcess` adds around each step (750 s), pinned by an invariant test over the worst-case install that computes that slack from the real values. A free lock is still taken silently by a non-blocking first probe; only a contended one prints `clavity: waiting for profile ... setup` before the long wait, so the longer wait does not look like a hang. The lock is an OS-level `FileStream` (`SessionLock.cs`, `FileShare.None`), released when a holder is killed, so a crashed holder cannot strand a waiter. Not measured: concurrent `plugin install` under two real runs (§105 measured concurrent `create` only), so the lock itself stays.
-- `McpTools.AgyAsk` carries about 170 lines of notice-assembly policy in the transport layer, and `AgyView` (about 820 lines) mixes the connect race, model resolution, judgement and wait logic. `clavity-classic/src/main.rs` and `src/golden_header.rs` are each over 1000 lines. Split along those seams.
-- `send-keys -l` text that begins with `-` can parse as an option. `--` works on tmux 3.6 but psmux support is unverified, so the call is unchanged.
-- The hook marker files for test-audit, anomaly-capture and assertion-strength still live in `$TMPDIR` (now refused through a symlink) because Pester suites and spawn budgets pin the path; `agy-discipline-reaching` drops suspect values instead of building rows with `jq`, pinned at two processes. Moving both needs the pins re-measured.
-- `umbrella-release.yml` still passes `needs.publish.outputs.tag` straight into the release-channel `run:` line, and `build-dotnet.yml` the validated version, because `marketplace-manifest.Tests.ps1` and `release-workflow-refs.Tests.ps1` pin the text verbatim. `republish-member.yml` builds the dispatch ref but attaches assets to the input tag with no check that the built version matches.
 - ~~The real terminal launch path in `RealStartEffects` (starting the terminal, shell and launch commands) has no behavioural test beyond `RunCaptured`.~~ Partly closed 2026-11-18: `Run` (wait, exit code, working directory, environment, arguments, a missing program) and `RunScriptHere` (the `--here` flag, the exit code) are now pinned in `clavity-dotnet/tests/Clavity.Ls.Tests/ReviewFindingsTests.cs`, each by a mutant that fails them. `OpenPosixTerminal` and `WaitForPairing` stay without a behavioural test here: they need a real terminal and a real agy pairing, not a `/bin/sh` child. These tests early-return on Windows, and CI runs the dotnet suites on Windows only (tracked as section 112 once it lands), so they are a local Linux and macOS gate, not a CI gate.
+
+**Split 2026-11-28.** The four open bullets became their own entries: file splits (section 119), `send-keys -l` (section 120), `$TMPDIR` markers (section 121), workflow hardening and the `republish-member.yml` version check (section 122). What is left of this entry is the launch-path bullet's remainder, closed by ruling (see Non-goals).
 
 ### §108 — `agy_ask` reports `possible_modal` (stall) while agy is generating one long reply step, and the finished reply is then orphaned
 
@@ -4729,6 +4728,30 @@ On macOS (Terminal.app opens a window) and with some Linux `CLAVITY_TERMINAL` co
 
 The probe proves "the script waited" only by letting its 60 x 0.1 s dwell run out, and a shorter dwell would make the does-not-wait tests flaky on a slow start. Decide when picked up: stream the script's stdout and close stdin as soon as "Press Enter to close." appears, so the positive tests finish in milliseconds and the negative ones still prove the absence of a wait.
 
+### §119 — Split the large files along their seams (formerly §107)
+
+**Status:** OPEN 2026-11-28 - a refactor with no defect behind it, deferred past the release (a split of files this size is review risk right before a release).
+
+`AgyView.cs` is 977 lines at the time of writing and mixes the connect race, model resolution, judgement and wait logic. `clavity-classic/src/main.rs` is 1095 lines and `clavity-classic/src/golden_header.rs` is 1104 at the time of writing. The earlier claim that `McpTools.AgyAsk` carries about 170 lines of notice-assembly policy in the transport layer is NOT re-measured here (`McpTools.cs` is 393 lines at the time of writing); measure the current seam before splitting. Split along the seams the measurement finds.
+
+### §120 — `send-keys -l` text that starts with `-` can parse as an option (formerly §107)
+
+**Status:** OPEN 2026-11-28 - blocked on `psmux` support for `--`, deferred past the release.
+
+`--` works on tmux 3.6 but `psmux` support is unverified, so the call is unchanged. Verify `psmux`'s behaviour (read its source at the installed tag first) before changing the call.
+
+### §121 — Hook marker files still live in `$TMPDIR` (formerly §107)
+
+**Status:** OPEN 2026-11-28 - needs the spawn-budget and Pester pins re-measured, deferred past the release.
+
+The marker files for test-audit, anomaly-capture and assertion-strength still live in `$TMPDIR` (now refused through a symlink) because Pester suites and spawn budgets pin the path. `agy-discipline-reaching` drops suspect values instead of building rows with `jq`, pinned at two processes. Moving both needs those pins re-measured on Windows (the pins are in `scripts/tests/hook-spawn-budget.Rows.ps1`).
+
+### §122 — Workflow `run:` lines interpolate `${{ ... }}` outputs directly, and `republish-member.yml` has no version check (formerly §107)
+
+**Status:** OPEN 2026-11-28 - a real gap in `republish-member.yml` that no test pin blocks; deferred past the release.
+
+`umbrella-release.yml` passes `needs.publish.outputs.tag` straight into the release-channel `run:` line, and `build-dotnet.yml` the validated version, because `marketplace-manifest.Tests.ps1` and `release-workflow-refs.Tests.ps1` pin the text verbatim: changing the text means changing those pins together. Separately `republish-member.yml` builds the dispatch ref but attaches assets to the input tag with no check that the built version matches the tag; add that check.
+
 ### §123 — BSD `find -mmin` and bash 3.2 `date +%s` were never run on a Mac (formerly §100)
 
 **Status:** OPEN 2026-11-28 - headless, so a GitHub `macos-latest` probe on a throwaway branch can close it without the owner's Mac; deferred past the release.
@@ -4772,6 +4795,7 @@ Deferred because it is dev tooling, none of it is a defect a user can hit, and t
 - **§36 - the full orphaned-tests redesign** (closed by ruling 2026-10-08): not built; the recipe fix, the exemptions and the census gate above are the closure. Reopen if a suite is found unregistered by hand, or CI and the local recipes diverge again.
 - **§97 - navigation carriers in `check_site.py`** (closed by ruling 2026-10-26): `form action`, `a ping` and `meta refresh` are navigation, not page loads, and stay unchecked; the docstring says so. Reopen if the page ever gains a form or a refresh, or if the guarantee is widened from loads to navigation.
 - **§111 - the header and its `.sha256` sidecar are published in two atomic moves** (closed by ruling 2026-11-28): a crash between the moves leaves the new file beside the old digest, and the reader degrades instead of trusting it. `golden-header.growth.md` reads as "region absent" (`GoldenHeader.cs:191-193`) and `curate-commit` repairs it (`curate-commit` writes only the growth file; the seed file is copied by setup and shares the read check only where a sidecar exists); `driver-cheatsheet.growth.md` falls back to the compiled `BaselineFloor` (`DriverCheatsheet.cs:143-145`) and `curate-commit --cheatsheet` repairs it. The recovery is documented only in the `Commit` comment (`GoldenHeader.cs:287`). The Rust variant makes the same trade. Never reproduced by a real crash. Reopen if a torn pair is observed, or if the Rust and dotnet variants adopt a journal or a single-file format.
+- **§107 - `OpenPosixTerminal` and `WaitForPairing` have no behavioural test** (closed by ruling 2026-11-28): the two thin wrappers in `RealStartEffects.cs` (lines 54-62 of `clavity-dotnet/src/Clavity.Cli/RealStartEffects.cs`) need a real terminal and a real agy pairing, which a unit test cannot supply. Compensated by the `macos-latest` probe that called the real `PosixAgyTab.TryOpen` (3 of 3) and by section 114 for a real Mac; the rest of the launch path is pinned (merged in `121749b7`; the profile-lock-wait bullet of the same review merged in `de009d65`). Reopen if either wrapper gains logic beyond forwarding its arguments.
 _(The former "no continuous .NET CI on `main`" limitation is resolved and has been removed: it described the
 pre-monorepo, branch-per-tool world. `.github/workflows/ci-dotnet.yml` now runs `dotnet build` + `dotnet test`
 on every push to `main`, and packaging ships via the unified `umbrella-release.yml` + `build-dotnet.yml`.)_
