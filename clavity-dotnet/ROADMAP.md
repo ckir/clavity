@@ -4684,6 +4684,30 @@ The macOS terminal ladder and the generated script were exercised on a GitHub ma
 
 Design and the decisions behind it: `docs/superpowers/specs/2026-11-27-macos-agy-terminal-design.md`.
 
+### §115 — `clavity-ls start` never deletes its per-session files under `~/.clavity`
+
+**Status:** OPEN 2026-11-28 - verified: no `File.Delete` exists for them; one machine accumulated 140 `.sh`, 140 `.claim` and 133 `.exited` files since 2026-11-01.
+
+Each `start` writes `agy-session.<id>.sh`, `.claim`, `.exited` (and, since the macOS ladder, a `.gaveup` sibling when a start gives up waiting) plus the endpoint file, and nothing removes them. `SessionPaths.cs` and `SessionRegistry.cs` only name them. Raised 2026-11-27 while reviewing the macOS terminal design. Decide when picked up: prune by age at `start` the way `LogRetention.Prune` already prunes logs, and never delete a session whose `.exited` is absent and whose claim is recent (its agy may still be running).
+
+### §116 — `CliRouterTests` sets the process-wide `PATH` with a hard-coded `;`
+
+**Status:** OPEN 2026-11-28 - verified at `clavity-dotnet/tests/Clavity.Ls.Tests/Install/CliRouterTests.cs:319` and `:332`, which set and restore `PATH` with `Environment.SetEnvironmentVariable`.
+
+Any test running in parallel that reads the process `PATH` can see the changed value (the new `RealStartEffects.ResolveOnPath` test is one such reader), and the `;` separator is the Windows one. Decide when picked up: give the code under test an injected PATH reader, as `FindOnPath` already takes its PATH as a parameter, instead of mutating the process environment.
+
+### §117 — `PairingWait` says "agy's tab" although agy may run in a separate window
+
+**Status:** OPEN 2026-11-28 - verified at `clavity-dotnet/src/Clavity.Ls/PairingWait.cs:45`: the "agy exited before pairing" message says "agy's tab, or the terminal that ran `clavity-ls agy`, shows why".
+
+On macOS (Terminal.app opens a window) and with some Linux `CLAVITY_TERMINAL` commands there is no tab, so the hint points at something that does not exist. Decide when picked up: say "agy's terminal window" and update the test that pins the wording.
+
+### §118 — two positive-wait tests in `PosixScriptRunTests` cost about 12 s of suite wall time
+
+**Status:** OPEN 2026-11-28 - measured: `Lost_claim_with_the_claim_absent_...` and `Lost_claim_with_gaveup_present_...` each burn the full 6 s dwell of the open-stdin probe (`PosixScriptRunTests.cs`, `RunWaitProbe`).
+
+The probe proves "the script waited" only by letting its 60 x 0.1 s dwell run out, and a shorter dwell would make the does-not-wait tests flaky on a slow start. Decide when picked up: stream the script's stdout and close stdin as soon as "Press Enter to close." appears, so the positive tests finish in milliseconds and the negative ones still prove the absence of a wait.
+
 ## Non-goals / accepted limitations
 
 - **True mid-turn push to Claude Code** — none exists; long-poll `await-reply` / a bounded idle-wait is the
