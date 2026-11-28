@@ -4,7 +4,7 @@
 
 **Goal:** Make `clavity-dotnet/ROADMAP.md` tell the truth about every open entry except section 114, so the fix PRs (1-4) start from an accurate tracker.
 
-**Architecture:** One docs-only branch (`docs/triage-anomalies-2026-11-28`, already carries the design doc). Edits are to ONE file, `clavity-dotnet/ROADMAP.md`, in six small tasks (one commit each), each gated by `just check-tracker-status` and the claims checker. No product code, no tests.
+**Architecture:** One docs-only branch (`docs/triage-anomalies-2026-11-28`, already carries the design doc). Edits are to ONE file, `clavity-dotnet/ROADMAP.md`, in seven committing tasks (Tasks 2 to 7 and 6b; Tasks 1 and 8 do not edit), each gated by `just check-tracker-status`; the claims checker and the other gates run in Task 7 and before the hand-off. No product code, no tests.
 
 **Tech Stack:** Markdown, `pwsh` gate scripts, `just`, `git`.
 
@@ -24,7 +24,7 @@
 - Do NOT touch section 114. Do NOT run `just release`, push a tag, or push the branch (owner-gated).
 - New section numbers (next free after 118): §119 file splits, §120 `send-keys -l`, §121 `$TMPDIR` markers, §122 workflow hardening, §123 BSD check (formerly §100), §124 script-suite leftovers (formerly §93), §125 seam-notice backfill ruling (formerly §104).
 - Placement: new entries go between `### §118` and `## Non-goals / accepted limitations`, in numeric order. Whichever task inserts one inserts it BEFORE the first higher-numbered new entry already present (or before `## Non-goals` if none), so the headings always read §119, §120, ... in order whatever order the tasks ran.
-- Shas used (all verified on `main`): `b461644f` (§108, `clavity-v30`), `7956dcea` (§108 candidate d), `c651db83` (§93 item 10, `clavity-v35`), `a1734639` (§93 item 7, `clavity-v28`), `fa8ddee1` (§93 item 2), `0bead999` (§93 item 4), `d5951ca3` (§100, `clavity-v27`), `de009d65`, `121749b7` (§107), `7e5ed74d` (§82).
+- Shas used (all verified on `main`): `b461644f` (§108, `clavity-v30`), `7956dcea` (§108 candidate d), `c651db83` (§93 item 10, `clavity-v35`), `a1734639` (§93 item 7, `clavity-v28`), `fa8ddee1` (§93 item 2), `0bead999` (§93 item 4), `d5951ca3` (§100, `clavity-v27`), `de009d65`, `121749b7` (§107), `7e5ed74d` (§82), `d293f78f` and `a7dc5007` (§93 item 7 capstone and test-audit rows, `clavity-v28`).
 
 ## Review Focus
 
@@ -42,7 +42,7 @@
 
 - [ ] **Step 1: Confirm branch and clean tree.** Run `git status --short; git branch --show-current; git log --oneline -1`. Expected: clean, `docs/triage-anomalies-2026-11-28`, head `2d294b65` or later.
 - [ ] **Step 2: Baseline gates are green before any edit.** Run `just check-tracker-status`, `just check-control-bytes`, `just check-licensing`, `pwsh -NoProfile -File scripts/check-roadmap-claims.ps1`. Expected: all exit 0. If any is red, STOP and report (the baseline is not ours to fix silently).
-- [ ] **Step 3: Verify every sha is a commit on main.** For each of `b461644f 7956dcea c651db83 a1734639 fa8ddee1 0bead999 d5951ca3 de009d65 121749b7 7e5ed74d` run `git cat-file -e "<sha>^{commit}" && git merge-base --is-ancestor <sha> main && echo ok`. Expected: `ok` for all ten.
+- [ ] **Step 3: Verify every sha is a commit on main.** For each of `b461644f 7956dcea c651db83 a1734639 fa8ddee1 0bead999 d5951ca3 de009d65 121749b7 7e5ed74d d293f78f a7dc5007` run `git cat-file -e "<sha>^{commit}" && git merge-base --is-ancestor <sha> main && echo ok`. Expected: `ok` for all twelve.
 - [ ] **Step 4: Record which release carries each flipped sha.** Run `git tag --contains <sha> | sort -V | head -1` for `b461644f`, `c651db83`, `a1734639`, `d5951ca3`. Expected: `clavity-v30`, `clavity-v35`, `clavity-v28`, `clavity-v27` (these are the `**Released:**` values used below; if a value differs, the measured one wins).
 - [ ] **Step 5: Re-measure the sizes the §119 text quotes.** Run `wc -l clavity-dotnet/src/Clavity.Ls/AgyView.cs clavity-dotnet/src/Clavity.Mcp/McpTools.cs clavity-classic/src/main.rs clavity-classic/src/golden_header.rs`. Expected today: 977, 393, 1095, 1104. Use the measured numbers in Task 6.
 - [ ] **Step 6: Re-read the pointers the new text cites.** `GoldenHeader.cs:191-193` is `case SidecarVerdict.Mismatch:` plus its warn and return; `GoldenHeader.cs:287` is the "Re-running curate-commit repairs it" comment line; `DriverCheatsheet.cs:143-145` is the cheatsheet `Mismatch` case returning `BaselineFloor`; `clavity-dotnet/src/Clavity.Cli/RealStartEffects.cs` lines 54-62 hold `OpenPosixTerminal` and `WaitForPairing`; `agy-autotrain/hooks/agy-curate-nudge.sh` holds the `find -L "$SNOOZE" -mmin -10080` line (62) and the `now=$(date +%s)` fallback (148). Spot-check each with `sed -n` before writing it down; if a number moved, use the measured one.
@@ -71,7 +71,7 @@
 
 ### Task 3: Flip §93 to SHIPPED and open §124 for its leftovers
 
-**Files:** Modify `clavity-dotnet/ROADMAP.md` (`### §93`, about lines 4473-4496; new `### §124` after `### §118`).
+**Files:** Modify `clavity-dotnet/ROADMAP.md` (`### §93`, about lines 4473-4496; new `### §124`, placed by the rule in Global Constraints).
 
 **Interfaces:** Produces `§124` (referenced by §93's status line).
 
@@ -90,7 +90,7 @@
   - In the 2026-10-27 progress paragraph, item 2 and item 4 may cite `fa8ddee1` and `0bead999` after "DONE" (add the shas in backticks; Task 1 verified them).
   - Item 6's 2026-10-28 paragraph ends "Not built." (the item 7 fix): replace that closing "Not built." with "Built later, see the item 7 paragraph below." The 2026-10-29 `docs/s93-partition-time` paragraph ends "Item 7's fix and the other item 8 leftovers stay open.": replace it with "Item 7's fix shipped (`a1734639`); the other item 8 leftovers are section 124."
   - Replace the paragraph beginning "Still open: item 7's fix (above); item 8's" with: "**Closed 2026-11-28.** Item 7 shipped (`a1734639`), item 10 shipped (`c651db83`), items 1-6 and 9 are done or stale as recorded above. What remains of item 8 is three small items, now section 124."
-- [ ] **Step 3: Add the new entry** after `### §118` (before `## Non-goals / accepted limitations`), exactly:
+- [ ] **Step 3: Add the new entry** (placement rule in Global Constraints), exactly:
 
 ```
 ### §124 — Leftovers of the script-suite parity work (formerly §93)
@@ -107,7 +107,7 @@ Deferred because it is dev tooling, none of it is a defect a user can hit, and t
 
 ### Task 4: Split §100 (Windows half SHIPPED) and open §123
 
-**Files:** Modify `clavity-dotnet/ROADMAP.md` (`### §100`, about lines 4548-4555; new `### §123` after §124's predecessor, i.e. keep numeric order: §123 goes before §124).
+**Files:** Modify `clavity-dotnet/ROADMAP.md` (`### §100`, about lines 4548-4555; new `### §123`, placed by the rule in Global Constraints).
 
 **Interfaces:** Produces `§123`.
 
@@ -150,12 +150,12 @@ How it closes. A passing probe ships nothing, so it closes this entry with CLOSE
 ```
 - **§111 - the header and its `.sha256` sidecar are published in two atomic moves** (closed by ruling 2026-11-28): a crash between the moves leaves the new file beside the old digest, and the reader degrades instead of trusting it. `golden-header.seed.md` and `golden-header.growth.md` read as "region absent" (`GoldenHeader.cs:191-193`) and `curate-commit` repairs them; `driver-cheatsheet.growth.md` falls back to the compiled `BaselineFloor` (`DriverCheatsheet.cs:143-145`) and `curate-commit --cheatsheet` repairs it. The recovery is documented only in the `Commit` comment (`GoldenHeader.cs:287`). The Rust variant makes the same trade. Never reproduced by a real crash. Reopen if a torn pair is observed, or if the Rust and dotnet variants adopt a journal or a single-file format.
 ```
-- [ ] **Step 4: Gate.** Also grep the §111 block for "Decide\|until `curate-commit`" (no stale text). `just check-tracker-status` exit 0 (it must now find the bullet; remove the bullet temporarily to see it go red once, then restore it — this proves the gate sees §111).
+- [ ] **Step 4: Gate.** Also check the §111 block has no stale text: `grep -c 'Decide when picked up' <(awk ...)` is not needed; instead read the block once and confirm the phrases "Decide when picked up" and "silently not delivered" are gone (single-quote any grep pattern that contains a backtick). `just check-tracker-status` exit 0 (it must now find the bullet; remove the bullet temporarily to see it go red once, then restore it — this proves the gate sees §111).
 - [ ] **Step 5: Commit.** `docs(dotnet): close ROADMAP section 111 by ruling`.
 
 ### Task 6: Split §107 into §119-§122 and close it by ruling
 
-**Files:** Modify `clavity-dotnet/ROADMAP.md` (`### §107`, about lines 4625-4634; new entries after `### §118`, numeric order §119, §120, §121, §122, then §123, §124; Non-goals list).
+**Files:** Modify `clavity-dotnet/ROADMAP.md` (`### §107`, about lines 4625-4634; new entries §119 to §122, placed by the rule in Global Constraints; Non-goals list).
 
 **Interfaces:** Produces §119-§122 (referenced by §107's body).
 
@@ -188,7 +188,7 @@ The marker files for test-audit, anomaly-capture and assertion-strength still li
 ```
   (Placement rule in Global Constraints: before §123 and §124 if they already exist.)
 - [ ] **Step 2: Rewrite §107.** Replace the status line with `**Status:** CLOSED-BY-RULING 2026-11-28 - closed by ruling, see Non-goals / accepted limitations` plus `> **Previous status:** OPEN 2026-11-04 - each item below was reviewed, verified where stated, and left out of the fix commits on purpose. Pick them up individually.` Replace the six-bullet body with: the two struck-through bullets kept verbatim (profile lock wait; launch-path coverage), and one new paragraph: "**Split 2026-11-28.** The four open bullets became their own entries: file splits (section 119), `send-keys -l` (section 120), `$TMPDIR` markers (section 121), workflow hardening and the `republish-member.yml` version check (section 122). What is left of this entry is the launch-path bullet's remainder, closed by ruling (see Non-goals)." Remove nothing else; keep the struck text because it is closure history.
-- [ ] **Step 3: Add the Non-goals bullet** after the §111 bullet, exactly:
+- [ ] **Step 3: Add the Non-goals bullet** at the END of the Non-goals list, just before the `_(The former ...)_` italic block (after the §111 bullet if Task 5 already ran), exactly:
 
 ```
 - **§107 - `OpenPosixTerminal` and `WaitForPairing` have no behavioural test** (closed by ruling 2026-11-28): the two thin wrappers in `RealStartEffects.cs` (lines 54-62 of `clavity-dotnet/src/Clavity.Cli/RealStartEffects.cs`) need a real terminal and a real agy pairing, which a unit test cannot supply. Compensated by the `macos-latest` probe that called the real `PosixAgyTab.TryOpen` (3 of 3) and by section 114 for a real Mac; the rest of the launch path is pinned (merged in `de009d65` and `121749b7`). Reopen if either wrapper gains logic beyond forwarding its arguments.
@@ -211,8 +211,8 @@ The earlier flip (`6fe10520`, on this branch) changed only the status lines. The
 
 Rank 2 of `agy-consult-recovery.sh` fills whatever the 3 slots leave free (`_shown_r2`), so a repository with no open on-convention seam lists the 3 newest unrecognised seams, one per line, at every session start. Not backfilling would be the largest cut to that noise, but it changes what a recovery hook shows for a seam that may really be interrupted, and the hook's rule is that recovery errs loud, so it waits for the owner. The peer's other idea, a first-class `agy-negotiate` token, needs a fifth marker and writer; its claim that 101 of the 229 off-convention seams are negotiate seams restates the fork-or-negotiat count and is not measured for `negotiate` alone (6 of 22 on the Linux box).
 ```
-- [ ] **Step 2: §105.** The sentence "**Not done:** a Windows run is unmeasured (this box is Linux)." and its list of unmeasured launch details: reword the lead to "**Not measured at the time:**" and keep the content, since it records what was unmeasured when it merged, not open work; if the Windows run has since happened (`start --profile` has shipped in `clavity-v29`), say only "no Windows measurement is recorded here".
-- [ ] **Step 3: §83, §86, §103.** Read each body; they should only contain "Not covered, stated so nobody assumes it" style limits. If a sentence promises future work ("still to do", "to be done"), reword it as history or split it; show the owner the diff.
+- [ ] **Step 2: §105.** In the paragraph beginning "**Not done:** a Windows run is unmeasured (this box is Linux)." replace exactly that lead-in with "**Not measured when it merged:** a Windows run (that box was Linux)." Keep the rest of the paragraph (it is a record of what was unmeasured, not open work). No other change.
+- [ ] **Step 3: §83, §86, §103.** These three entries describe their original problem in the first paragraphs and then a "Built"/"MEASURED" paragraph; the original-problem text (for example section 86's "cannot run on Linux", section 103's "Fix shape (not chosen)", section 83's "Before wiring the runner into CI: measure it") is history and stays. Check only that no sentence says work REMAINS after the built paragraph: grep each block (Step 8's command) and read the hits; edit a hit only if it reads as outstanding work, and show the owner every edit. Expected: no edit.
 - [ ] **Step 4: Gate and commit.** `just check-tracker-status`; `docs(dotnet): repair the bodies of the five sections flipped to shipped and split section 125`.
 
 ### Task 7: Correct §82, §112 and §115-§118, then run every gate
@@ -228,7 +228,7 @@ Rank 2 of `agy-consult-recovery.sh` fills whatever the 3 slots leave free (`_sho
 - [ ] **Step 5: §117.** Add to the body: lines 45 and 51-52 of `PairingWait.cs` both say "tab" (only the `:52` text is pinned today, `PairingWaitTests.cs:131`); the same word appears in `StartFlow.cs`, `ChannelDown.cs`, `CliVerbs.cs`, `ModalGuard.cs` and both READMEs; wording decision: the platform-neutral "agy's terminal" (agy runs in a Windows Terminal tab, a Linux window and a macOS Terminal.app window), replacing the draft "agy's terminal window". Replace "Decide when picked up: say 'agy's terminal window' and update the test that pins the wording." accordingly. (Use the Task 1 style spot-check for each file named; do not add path:line pointers beyond those already in the entry.)
 - [ ] **Step 6: §118.** Replace the body's "Decide when picked up:" sentence. The probe is `RunWaitProbe` in `PosixScriptRunTests.cs`: it holds stdin open (a writer side that waits up to about 6 s) so a script sitting at "Press Enter" proves it waited; `RunShOut` is the shared runner that closes stdin at once for the other rows. The faster design streams stdout and, when "Press Enter to close." appears, waits a bounded dwell and asserts the child is STILL alive (a child with `read _` deleted exits right after printing the prompt, so an immediate check would race), THEN closes stdin and asserts it exits; stderr is drained asynchronously; the helper fails fast if stdout closes before the prompt. Mutant: delete `read _`. The Windows Git Bash flush behaviour is verified by Windows CI, not assumed.
 - [ ] **Step 7: Run every gate.** `just check-tracker-status`, `just check-control-bytes`, `just check-licensing`, `pwsh -NoProfile -File scripts/check-roadmap-claims.ps1`. Expected: all exit 0.
-- [ ] **Step 8: Body-marker scan (the gate cannot see prose).** For every entry that is closed after this PR (§83 §86 §93 §100 §103 §104 §105 §107 §108 §111), print the block WITHOUT the next entry's heading and without `Previous status` lines, then grep it, using `awk -v n=N '$0 ~ "^### §" n " "{p=1;next} /^### /{p=0} p' clavity-dotnet/ROADMAP.md | grep -v '^> \*\*Previous status' | grep -n -i 'awaiting\|still open\|stays\? open\|stay open\|status stays\|not built\|not done\|waits for\|remains\|decide when picked up\|still to run\|not yet'`. Every hit must be quoted history or a statement of what was NOT built that is now a separate entry; show the owner the hit list. Do not use `IMPLEMENTED` as a pattern (it only appears in the quoted Previous status lines).
+- [ ] **Step 8: Body-marker scan (the gate cannot see prose).** For every entry that is closed after this PR (§83 §86 §93 §100 §103 §104 §105 §107 §108 §111), run, per number N: `awk -v n=N '$0 ~ "^### §" n " "{p=1;next} /^##+ /{p=0} p' clavity-dotnet/ROADMAP.md | grep -v '^> \*\*Previous status' | grep -v '^\*\*Status:\*\*' | grep -n -i -E 'awaiting|still open|stays? open|status stays|not built|not done|waits for|decide when picked up|still to run'`. (The awk stops at any `##` heading, so the last entry never bleeds into Non-goals; Status lines are excluded because a flipped status line legitimately says "still read IMPLEMENTED"; `IMPLEMENTED` and `remains` are not patterns.) Read every hit and classify it as quoted history, a statement of what was NOT built that is now a separate entry, or needs edit; only "needs edit" blocks the PR. Show the owner the classified hit list.
 - [ ] **Step 9: Duplicate-number check.** `grep -oE '^### §[0-9]+' clavity-dotnet/ROADMAP.md | sort | uniq -d` prints nothing (this catches both the em-dash and the ASCII-hyphen heading forms).
 - [ ] **Step 10: Commit.** `docs(dotnet): correct ROADMAP sections 82, 112 and 115 to 118`.
 
