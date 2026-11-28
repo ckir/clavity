@@ -440,10 +440,19 @@ Describe 'test-count workflow wiring' {
             # is the only place the download is verified before it is trusted, so every line matters: a mutant that hashes another file,
             # unpacks another archive, drops --fail, hardcodes the version, deletes the exit, or publishes the directory to PATH before the
             # oracle must turn this row red (measured with 20 mutants, ROADMAP section 112).
-            # Join backslash-newline continuations FIRST (bash removes them before it looks for a `#`), then drop blank and whole-line
-            # comment lines. A comment, a blank line or a trailing space after a `\` therefore leaves a line that no longer matches.
-            $joined = [regex]::Replace(((Get-Key $step 'run') -replace "`r`n", "`n"), '[ \t]+\\\n[ \t]*', ' ')
-            $active = @($joined -split "`n" | Where-Object { $_.Trim() -ne '' -and $_.TrimStart() -notmatch '^#' } | ForEach-Object { $_.Trim() })
+            # Walk the physical lines the way bash reads them: a blank line or a whole-line `#` comment is skipped (a comment never
+            # continues on a trailing `\`), and a line that ends in a backslash is joined with the NEXT PHYSICAL line whatever that line is
+            # (so a comment, a blank line or a trailing space after the backslash leaves a line that no longer matches the pin).
+            $text = [string](Get-Key $step 'run')
+            $text.Contains('${{') | Should -BeFalse -Because 'an expression expands before bash parses the script, so a multi-line value could break out of a comment; pass values through env'
+            $phys = @($text -replace "`r`n", "`n" -split "`n")
+            $active = New-Object System.Collections.Generic.List[string]
+            for ($n = 0; $n -lt $phys.Count; $n++) {
+                $l = $phys[$n].TrimStart()
+                if ($l.Trim() -eq '' -or $l -match '^#') { continue }
+                while ($l.EndsWith('\') -and ($n + 1) -lt $phys.Count) { $n++; $l = $l.Substring(0, $l.Length - 1).TrimEnd() + ' ' + $phys[$n].Trim() }
+                $active.Add($l.Trim())
+            }
             $expected = @(
                 'set -euo pipefail'
                 'archive="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"'
