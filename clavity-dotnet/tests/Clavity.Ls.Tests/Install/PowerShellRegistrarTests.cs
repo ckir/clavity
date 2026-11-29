@@ -66,6 +66,9 @@ public sealed class PowerShellRegistrarTests
         Assert.Equal("child", psi.Environment[key]);
         Assert.Null(Environment.GetEnvironmentVariable(key));
         Assert.Equal(pathBefore, Environment.GetEnvironmentVariable("PATH"));
+        // An override adds to the inherited environment: the child still gets PATH (and USERPROFILE/APPDATA,
+        // which register-plugin.ps1's Start-Job needs); a Clear() inside the override branch would drop them.
+        Assert.Equal(pathBefore, psi.Environment["PATH"]);
     }
 
     [Fact]
