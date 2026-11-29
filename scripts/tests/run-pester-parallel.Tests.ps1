@@ -220,6 +220,18 @@ test-y:
             @($c | Where-Object { $_ -like '*hook-spawn-budget*' }) | Should -BeNullOrEmpty
         }
 
+        It 'the parallel slow lane runs the whole slow recipe: no -Exclude, so hook-spawn-budget is in it (ROADMAP section 82)' {
+            $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+            $lines = @(Get-Content -LiteralPath (Join-Path $root 'justfile'))
+            $head = @(0..($lines.Count - 1) | Where-Object { $lines[$_] -match '^test-scripts-slow-parallel\b' })
+            $head.Count | Should -Be 1 -Because 'the recipe must exist exactly once'
+            $body = @()
+            for ($i = $head[0] + 1; $i -lt $lines.Count -and $lines[$i] -match '^\s+\S'; $i++) { $body += $lines[$i] }
+            $body.Count | Should -BeGreaterThan 0
+            ($body -join ' ') | Should -Match '-Recipe test-scripts-slow(\s|$)'
+            ($body -join ' ') | Should -Not -Match '-Exclude' -Because 'dropping the exclusion was the section 82 ruling; re-adding it silently shrinks the lane'
+        }
+
         It 'parses the real test-scripts-fast recipe to files that all exist' {
             $r = Invoke-Runner -ExtraArgs @('-Recipe', 'test-scripts-fast', '-ListOnly')
             $r.Exit | Should -Be 0 -Because $r.Out

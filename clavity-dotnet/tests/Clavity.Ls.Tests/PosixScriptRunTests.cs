@@ -211,6 +211,20 @@ public sealed class PosixScriptRunTests : IDisposable
     }
 
     [Fact]
+    public void The_wait_probe_does_not_report_a_wait_for_a_script_that_never_printed_the_prompt()
+    {
+        // Test-audit gap: a probe that ignored the prompt (a blind dwell) passed every caller, because every caller's script either
+        // exits at once or prints the prompt. A script that stays alive past the dwell WITHOUT the prompt is not "waiting for Enter".
+        var quiet = Path.Combine(_dir, "quiet.sh");
+        File.WriteAllText(quiet, "sleep 3\n");
+
+        var (rc, _, waited) = RunWaitProbe(Fwd(quiet), _dir);
+
+        Assert.Equal(0, rc);
+        Assert.False(waited, "the probe reported a wait for a script that never printed 'Press Enter'");
+    }
+
+    [Fact]
     public void Lost_claim_absent_wins_over_a_gaveup_file_because_branch_a_is_tested_first()
     {
         if (OperatingSystem.IsWindows()) return;   // a dangling symlink needs a privilege there

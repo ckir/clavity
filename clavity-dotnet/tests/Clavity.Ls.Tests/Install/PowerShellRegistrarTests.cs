@@ -34,10 +34,15 @@ public sealed class PowerShellRegistrarTests
         }, psi.ArgumentList.ToArray());
     }
 
-    [Fact]
-    public void BuildStartInfo_uninstall_passes_Uninstall_case_insensitively()
+    // "uninstall" is what PluginInstaller passes (PluginInstaller.cs:32); the other casings pin that the compare
+    // is not against one literal spelling.
+    [Theory]
+    [InlineData("uninstall")]
+    [InlineData("Uninstall")]
+    [InlineData("UNINSTALL")]
+    public void BuildStartInfo_uninstall_passes_Uninstall_case_insensitively(string verb)
     {
-        var psi = PowerShellRegistrar.BuildStartInfo(Req("UNINSTALL"), Exe, Script, null);
+        var psi = PowerShellRegistrar.BuildStartInfo(Req(verb), Exe, Script, null);
 
         Assert.Equal("-Uninstall", psi.ArgumentList[5]);
         Assert.DoesNotContain("-Install", psi.ArgumentList);
