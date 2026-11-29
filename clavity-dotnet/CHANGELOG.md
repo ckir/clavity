@@ -1,4 +1,13 @@
 # dotnet changelog
+## 0.21.0 - 2026-11-29
+
+### Features
+- feat(dotnet): open agy in Terminal.app on macOS (ladder exercised on a CI macOS runner only)
+
+### Fixes
+- fix(dotnet): a terminal that loses the claim says why instead of closing silently
+- fix(dotnet): PATH lookup ignores non-executable files and returns absolute paths
+
 ## 0.20.1 - 2026-11-27
 
 ### Fixes
