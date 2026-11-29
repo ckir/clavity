@@ -125,7 +125,7 @@ test-scripts-fast-parallel *args:
 # had not been run under parallel load; it has since passed 169 of 169 in seven CI parallel runs (ci-scripts.yml) and in two local
 # parallel sweeps at -ThrottleLimit 4 (ROADMAP section 82), and its Job Object rows are WindowsOnly skips off Windows (7e5ed74d), so
 # it runs on Linux too. It costs about 2.0-2.1x its serial time under parallel load, so this lane is longer than it was. Measured
-# 2026-10-12 on Linux/8 cores (49 files, without that suite): single process 973/925s, 4 at once 345/322s, 8 at once 295/268s;
+# 2026-10-12 on Linux/8 cores (49 files, including that suite): single process 973/925s, 4 at once 345/322s, 8 at once 295/268s;
 # Windows local wall time for the full list UNMEASURED.
 # Add `-ShowMessages` (just test-scripts-slow-parallel -ShowMessages) to print each failing row's message, so a one-off flake can be
 # diagnosed from the run that failed.

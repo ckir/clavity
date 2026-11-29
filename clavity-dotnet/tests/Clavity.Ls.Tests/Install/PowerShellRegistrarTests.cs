@@ -53,6 +53,22 @@ public sealed class PowerShellRegistrarTests
     }
 
     [Fact]
+    public void BuildStartInfo_applies_the_override_to_the_child_only_never_to_this_process()
+    {
+        // A key no other test reads, so setting it process-wide cannot race a parallel test; the override of PATH
+        // itself is checked by the sibling test, and the process PATH is read before and after.
+        const string key = "CLAVITY_S116_CHILD_ONLY_PROBE";
+        var pathBefore = Environment.GetEnvironmentVariable("PATH");
+
+        var psi = PowerShellRegistrar.BuildStartInfo(
+            Req(), Exe, Script, new Dictionary<string, string> { [key] = "child" });
+
+        Assert.Equal("child", psi.Environment[key]);
+        Assert.Null(Environment.GetEnvironmentVariable(key));
+        Assert.Equal(pathBefore, Environment.GetEnvironmentVariable("PATH"));
+    }
+
+    [Fact]
     public void BuildStartInfo_without_an_override_leaves_the_inherited_environment()
     {
         var psi = PowerShellRegistrar.BuildStartInfo(Req(), Exe, Script, null);
