@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Costas Kirgoussios
+//
+// This software is licensed under the PolyForm Noncommercial License 1.0.0.
+// You may obtain a copy of the License at:
+// https://polyformproject.org/licenses/noncommercial/1.0.0/
+
+
+
+using Clavity.Ls.Install;
+
+namespace Clavity.Ls.Tests.Install;
+
+/// <summary>The registrar's child command line and per-call environment, proved on any OS: BuildStartInfo is
+/// pure, so nothing here spawns PowerShell (ROADMAP section 116).</summary>
+public sealed class PowerShellRegistrarTests
+{
+    private const string Exe = @"C:\ps\powershell.exe";
+    private const string Script = @"C:\app\register-plugin.ps1";
+
+    private static RegistrarRequest Req(string verb = "install", string? appDir = @"C:\app") =>
+        new(verb, "clavity-dotnet", "clavity-market", appDir!, "agy");
+
+    [Fact]
+    public void BuildStartInfo_install_builds_the_exact_argument_list()
+    {
+        var psi = PowerShellRegistrar.BuildStartInfo(Req(), Exe, Script, null);
+
+        Assert.Equal(Exe, psi.FileName);
+        Assert.Equal(new[]
+        {
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Script, "-Install",
+            "-PluginName", "clavity-dotnet", "-MarketplaceName", "clavity-market",
+            "-AppDir", @"C:\app", "-Agent", "agy",
+        }, psi.ArgumentList.ToArray());
+    }
+
+    [Fact]
+    public void BuildStartInfo_uninstall_passes_Uninstall_case_insensitively()
+    {
+        var psi = PowerShellRegistrar.BuildStartInfo(Req("UNINSTALL"), Exe, Script, null);
+
+        Assert.Equal("-Uninstall", psi.ArgumentList[5]);
+        Assert.DoesNotContain("-Install", psi.ArgumentList);
+    }
+
+    [Fact]
+    public void BuildStartInfo_applies_the_environment_override_to_the_child()
+    {
+        var psi = PowerShellRegistrar.BuildStartInfo(
+            Req(), Exe, Script, new Dictionary<string, string> { ["PATH"] = "x" });
+
+        Assert.Equal("x", psi.Environment["PATH"]);
+    }
+
+    [Fact]
+    public void BuildStartInfo_without_an_override_leaves_the_inherited_environment()
+    {
+        var psi = PowerShellRegistrar.BuildStartInfo(Req(), Exe, Script, null);
+
+        Assert.Equal(Environment.GetEnvironmentVariable("PATH"), psi.Environment["PATH"]);
+        Assert.False(psi.UseShellExecute);
+    }
+
+    [Fact]
+    public void BuildStartInfo_maps_a_null_AppDir_to_an_empty_argument()
+    {
+        var psi = PowerShellRegistrar.BuildStartInfo(Req(appDir: null), Exe, Script, null);
+
+        var i = psi.ArgumentList.IndexOf("-AppDir");
+        Assert.Equal("", psi.ArgumentList[i + 1]);
+    }
+}
