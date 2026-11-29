@@ -42,6 +42,24 @@ Describe 'run-pester-parallel' {
         $r.Out | Should -Match 'passed=3 failed=0'
     }
 
+    # CI runs 46160149311 / 46166786925 / 46214478423: on a fresh Windows profile the first children raced to create HKCU\Software\Pester
+    # (Pester's own check-then-create) and the loser's whole file failed. The parent now creates the root key before any child starts.
+    # A scratch key stands in for the real one (-PesterRegistryRoot), so the row never touches Pester's own key.
+    It 'pre-creates the Pester registry root before any child starts, and tolerates it already existing' {
+        $key = 'Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\Software\ClavityRppTest-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        try {
+            # Off Windows there is no registry provider: the parameter must still be accepted and ignored (this half has no skip, so
+            # no per-OS skip-inventory row). On Windows the key must NOT exist before the run and MUST exist after it.
+            if ($IsWindows) { Test-Path -Path $key | Should -BeFalse }
+            $r = Invoke-Runner -ExtraArgs @('-Files', $script:Pass1, '-PesterRegistryRoot', $key)
+            $r.Exit | Should -Be 0 -Because $r.Out
+            if ($IsWindows) { Test-Path -Path $key -PathType Container | Should -BeTrue -Because 'the parent must create the root before spawning children' }
+            $again = Invoke-Runner -ExtraArgs @('-Files', $script:Pass1, '-PesterRegistryRoot', $key)
+            $again.Exit | Should -Be 0 -Because $again.Out
+        }
+        finally { if ($IsWindows) { Remove-Item -Path $key -Recurse -Force -ErrorAction SilentlyContinue } }
+    }
+
     It 'exits 1 and names the failing test when one file has a failing row' {
         $r = Invoke-Runner -ExtraArgs @('-Files', "$script:Pass1,$script:Fail1", '-ThrottleLimit', '2')
         $r.Exit | Should -Be 1 -Because $r.Out

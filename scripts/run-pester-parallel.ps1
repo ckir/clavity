@@ -43,6 +43,8 @@
 .PARAMETER RequireSuite  suites that MUST report a result, by BASE name, comma-separated. A required suite that is missing, excluded or whose child
                produced no result fails the run. Use it for the suite that proves all the others exist (the registration oracle).
 .PARAMETER ThrottleLimit  files running at once (default 4).
+.PARAMETER PesterRegistryRoot  internal test seam: the registry key the parent pre-creates before any child starts (Windows only;
+               default Pester's own HKCU:\Software\Pester). See Initialize-PesterRegistryRoot for why.
 .PARAMETER ListOnly    print the resolved suite paths and exit 0.
 .PARAMETER Child       internal: run ONE file and print a PESTER-RESULT line.
 #>
@@ -57,6 +59,7 @@ param(
     [switch]$ShowMessages,
     [ValidateRange(1, 64)][int]$ThrottleLimit = 4,
     [switch]$ListOnly,
+    [string]$PesterRegistryRoot = 'Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\Software\Pester',
     [string]$Child,
     [string]$Directory,
     [string]$SkipInventory,
@@ -300,6 +303,20 @@ function Test-SkipGate {
     if (-not $failed) { Write-Host "SKIP-INVENTORY ok os=$($script:Os) static=$($obsStatic.Count) conditional=$($obsCond.Count)" }
     $failed
 }
+
+# Pester's TestRegistry plugin creates HKCU\Software\Pester with a check-then-create (Test-Path, then New-Item, no retry:
+# Pester 6.2.0 src/functions/Environment.ps1:35-50; its retry wrapper covers only the per-run random subkey). On a FRESH Windows
+# profile the key does not exist yet, so the first children started together can both see it missing and the loser's New-Item
+# throws 'A key in this path already exists', failing that whole file's container (CI runs 46160149311, 46166786925, 46214478423:
+# a different one of the first four files each time, 1-2 s in, none reproducible on re-run). Creating the key HERE, serially,
+# before any child starts removes the race; a loser of a race against ANOTHER runner is fine too, the key just has to exist.
+function Initialize-PesterRegistryRoot([string]$Root) {
+    if (-not $IsWindows) { return }
+    if (Test-Path -Path $Root -PathType Container) { return }
+    try { $null = New-Item -Path $Root -ErrorAction Stop }
+    catch { if (-not (Test-Path -Path $Root -PathType Container)) { throw } }
+}
+Initialize-PesterRegistryRoot $PesterRegistryRoot
 
 $self = $PSCommandPath
 $pwshExe = (Get-Process -Id $PID).Path
