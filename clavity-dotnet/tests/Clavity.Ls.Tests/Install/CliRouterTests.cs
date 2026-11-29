@@ -309,28 +309,47 @@ public sealed class CliRouterTests
         File.WriteAllText(Path.Combine(dir, "claude.cmd"),
             "@echo off\r\nif \"%1 %2\"==\"plugin list\" echo clavity-dotnet@clavity-dotnet\r\nexit /b 0\r\n");
         File.WriteAllText(Path.Combine(dir, "agy.cmd"), "@echo off\r\nexit /b 0\r\n");
-        var oldPath = Environment.GetEnvironmentVariable("PATH");
         try
         {
             // Prepend the fake-CLI dir to the REAL PATH so the fake agy.cmd wins over any real agy; KEEP the
             // real USERPROFILE — register-plugin.ps1's Start-Job time-box needs a valid profile/APPDATA
             // persistence path (a bare temp USERPROFILE breaks Start-Job: "The Persistence Path does not exist").
-            // Agent=agy + fake-first guarantees no real agent is ever touched.
-            Environment.SetEnvironmentVariable("PATH", dir + ";" + oldPath);
+            // Agent=agy + fake-first guarantees no real agent is ever touched. The override goes to the CHILD
+            // only (StreamWith): mutating the process PATH raced every parallel test that reads it (section 116).
+            var env = new Dictionary<string, string>
+            {
+                ["PATH"] = PrependPath(dir, Environment.GetEnvironmentVariable("PATH")),
+            };
             // Use the AGY leg (not claude): register-plugin.ps1's inner Test-ClaudeRunning guard
             // (Get-Process -Name claude) fires whenever a real Claude Code process is live — e.g. when this
             // suite runs interactively from inside Claude Code — and returns exit 3 for the claude leg. The
             // agy leg has no such guard, so this deterministically proves the -File mechanism end-to-end
             // (script parsed via -File, agent detected, vectors run through the fake, mapped exit + AGENT line).
-            var outcome = PowerShellRegistrar.Stream(
-                new RegistrarRequest("install", "clavity-dotnet", "clavity-dotnet", dir, "agy"));
+            var outcome = PowerShellRegistrar.StreamWith(
+                new RegistrarRequest("install", "clavity-dotnet", "clavity-dotnet", dir, "agy"), env);
             Assert.Equal(0, outcome.ExitCode);                 // single detected agent OK
             Assert.Contains("AGENT agy OK", outcome.Output);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PATH", oldPath);
             Directory.Delete(dir, true);
         }
+    }
+
+    /// <summary>The child's PATH: the fake-CLI dir first, then the inherited PATH, joined by the platform separator.</summary>
+    internal static string PrependPath(string dir, string? existing) =>
+        string.IsNullOrEmpty(existing) ? dir : dir + Path.PathSeparator + existing;
+
+    [Fact]
+    public void PrependPath_joins_with_the_platform_path_separator()
+    {
+        Assert.Equal("a" + Path.PathSeparator + "b", PrependPath("a", "b"));
+    }
+
+    [Fact]
+    public void PrependPath_with_no_inherited_PATH_is_just_the_directory()
+    {
+        Assert.Equal("a", PrependPath("a", null));
+        Assert.Equal("a", PrependPath("a", ""));
     }
 }

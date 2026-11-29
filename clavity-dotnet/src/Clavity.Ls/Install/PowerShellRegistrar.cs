@@ -26,7 +26,33 @@ public static class PowerShellRegistrar
     private static string PowerShellExe() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
 
-    public static ProcessOutcome Stream(RegistrarRequest req)
+    /// <summary>The shipped entry: no per-call environment, the child inherits this process's.</summary>
+    public static ProcessOutcome Stream(RegistrarRequest req) => StreamWith(req, null);
+
+    /// <summary>Pure: the exact child command line plus an optional per-call environment override, applied to the
+    /// CHILD only (a test needs its own PATH without mutating the process-wide one, ROADMAP section 116).</summary>
+    internal static ProcessStartInfo BuildStartInfo(
+        RegistrarRequest req, string powerShellExe, string script, IReadOnlyDictionary<string, string>? environment)
+    {
+        var psi = new ProcessStartInfo(powerShellExe)
+        {
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass");
+        psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script);
+        psi.ArgumentList.Add(req.Verb.Equals("uninstall", StringComparison.OrdinalIgnoreCase) ? "-Uninstall" : "-Install");
+        psi.ArgumentList.Add("-PluginName"); psi.ArgumentList.Add(req.PluginName);
+        psi.ArgumentList.Add("-MarketplaceName"); psi.ArgumentList.Add(req.MarketplaceName);
+        psi.ArgumentList.Add("-AppDir"); psi.ArgumentList.Add(req.AppDir ?? "");
+        psi.ArgumentList.Add("-Agent"); psi.ArgumentList.Add(req.Agent);
+        if (environment is not null)
+            foreach (var (key, value) in environment)
+                psi.Environment[key] = value;
+        return psi;
+    }
+
+    internal static ProcessOutcome StreamWith(RegistrarRequest req, IReadOnlyDictionary<string, string>? environment)
     {
         var script = ScriptPath();
         if (!File.Exists(script))
@@ -37,19 +63,7 @@ public static class PowerShellRegistrar
         }
         try
         {
-            var psi = new ProcessStartInfo(PowerShellExe())
-            {
-                UseShellExecute = false,
-            };
-            psi.ArgumentList.Add("-NoProfile");
-            psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass");
-            psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script);
-            psi.ArgumentList.Add(req.Verb.Equals("uninstall", StringComparison.OrdinalIgnoreCase) ? "-Uninstall" : "-Install");
-            psi.ArgumentList.Add("-PluginName"); psi.ArgumentList.Add(req.PluginName);
-            psi.ArgumentList.Add("-MarketplaceName"); psi.ArgumentList.Add(req.MarketplaceName);
-            psi.ArgumentList.Add("-AppDir"); psi.ArgumentList.Add(req.AppDir ?? "");
-            psi.ArgumentList.Add("-Agent"); psi.ArgumentList.Add(req.Agent);
-
+            var psi = BuildStartInfo(req, PowerShellExe(), script, environment);
             var r = BoundedProcess.Run(psi, TimeSpan.FromSeconds(90));
             if (r.TimedOut) return new ProcessOutcome(124, "register-plugin.ps1 timed out after 90s");
             return new ProcessOutcome(r.ExitCode, r.StdOut + r.StdErr);

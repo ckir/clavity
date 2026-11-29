@@ -118,16 +118,36 @@ public sealed class PosixScriptRunTests : IDisposable
         Assert.Equal("0", File.ReadAllText(exited).Trim());
     }
 
-    /// <summary>Runs the script with stdin held OPEN until the script has ended or ~6 s pass: only a script that sits at
-    /// "Press Enter" lets the 6 s pass, and then "$3.timedout" exists. The writer side decides, not a clock, so
-    /// "did not wait" is not vacuous (a closed stdin would make every read return at once).</summary>
+    /// <summary>The shell text of the wait probe (ROADMAP section 118). The script's stdin is the read end of a pipe whose writer is
+    /// the subshell below, so the script can only sit at "Press Enter" while the writer is alive. The script's stdout goes to a FILE
+    /// (<c>$3.out</c>), so the writer can see the prompt without a pipe-flush race; the prompt is looked for with shell builtins only
+    /// (a <c>grep</c> per 0.1 s poll would be a fork each on Git Bash). Writer: stop as soon as <c>$3.done</c> exists (the script
+    /// ended: it did not wait); once the prompt is seen and <c>$3.done</c> is STILL absent after a 2 s dwell, write
+    /// <c>$3.timedout</c> (it waited) and exit, which closes stdin so a script blocked in <c>read _</c> returns and ends (the harness
+    /// bounds that at 30 s); with no prompt at all, give up after 60 polls (6 s) exactly as the old probe did. What this proves: the
+    /// script printed the prompt and was still alive 2 s later. It cannot tell a <c>read _</c> from a <c>sleep</c> longer than the
+    /// dwell (the old 6 s probe could not tell a 7 s sleep either).</summary>
+    private const string WaitProbeShell = """
+        ( i=0; seen=0;
+          while [ ! -e "$3.done" ] && [ $i -lt 60 ]; do
+            if [ -r "$3.out" ]; then
+              while IFS= read -r l; do case $l in *'Press Enter'*) seen=1;; esac; done < "$3.out"
+            fi
+            [ $seen -eq 1 ] && break
+            sleep 0.1; i=$((i+1))
+          done
+          [ $seen -eq 1 ] && sleep 2
+          [ -e "$3.done" ] || : > "$3.timedout"
+        ) | { sh "$2" __ARGS__ >"$3.out"; rc=$?; : > "$3.done"; cat "$3.out"; exit $rc; }
+        """;
+
+    /// <summary>Runs the script with stdin held OPEN (see <see cref="WaitProbeShell"/>): <c>waited</c> is true only when the
+    /// script printed its prompt and was still alive after the dwell. The writer side decides, not a clock alone, so "did not
+    /// wait" is not vacuous (a closed stdin would make every read return at once).</summary>
     private (int rc, string stdout, bool waited) RunWaitProbe(string script, string bin, string args = "")
     {
         var probe = Fwd(Path.Combine(_dir, "probe"));
-        var (rc, stdout) = RunShOut(script, bin,
-            "( i=0; while [ ! -e \"$3.done\" ] && [ $i -lt 60 ]; do sleep 0.1; i=$((i+1)); done; " +
-            "[ -e \"$3.done\" ] || : > \"$3.timedout\" ) | { sh \"$2\" " + args + "; rc=$?; : > \"$3.done\"; exit $rc; }",
-            extra: probe);
+        var (rc, stdout) = RunShOut(script, bin, WaitProbeShell.Replace("__ARGS__", args), extra: probe);
         return (rc, stdout, File.Exists(probe + ".timedout"));
     }
 
@@ -171,6 +191,37 @@ public sealed class PosixScriptRunTests : IDisposable
         Assert.Contains("Press Enter to close.", stdout);
         Assert.True(waited, "the script did not wait for Enter");
         Assert.False(File.Exists(exited), "a loser must never write the exited file");
+    }
+
+    [Fact]
+    public void The_wait_probe_ends_early_once_a_waiting_script_has_printed_its_prompt()
+    {
+        // ROADMAP section 118: the probe used to sit out its whole 6 s dwell whenever the script really waited. The probe must still
+        // report `waited`, but within a few seconds (the bound is well under the old 6 s; a loaded Windows runner has headroom).
+        var claim = Fwd(Path.Combine(_dir, "nodir", "s.claim"));   // the claim cannot be created: the script prints the prompt and waits
+        var (bin, script, _, _) = Setup("exit 0\n", claimPath: claim);
+
+        var clock = Stopwatch.StartNew();
+        var (_, stdout, waited) = RunWaitProbe(script, bin);
+        clock.Stop();
+
+        Assert.True(waited, "the script did not wait for Enter");
+        Assert.Contains("Press Enter to close.", stdout);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"the probe sat out its dwell: {clock.Elapsed.TotalSeconds:F1} s");
+    }
+
+    [Fact]
+    public void The_wait_probe_does_not_report_a_wait_for_a_script_that_never_printed_the_prompt()
+    {
+        // Test-audit gap: a probe that ignored the prompt (a blind dwell) passed every caller, because every caller's script either
+        // exits at once or prints the prompt. A script that stays alive past the dwell WITHOUT the prompt is not "waiting for Enter".
+        var quiet = Path.Combine(_dir, "quiet.sh");
+        File.WriteAllText(quiet, "sleep 3\n");
+
+        var (rc, _, waited) = RunWaitProbe(Fwd(quiet), _dir);
+
+        Assert.Equal(0, rc);
+        Assert.False(waited, "the probe reported a wait for a script that never printed 'Press Enter'");
     }
 
     [Fact]
