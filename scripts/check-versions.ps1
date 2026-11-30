@@ -85,11 +85,17 @@ function Read-Version([hashtable]$src) {
             return $obj.version
         }
         'mcpjson' {
-            # Issue #156: .mcp.json names the version in its command, ${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe.
+            # Issue #156: .mcp.json names the version in its command, ${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe. Parse
+            # the JSON and read exactly mcpServers.clavity-ls.command, anchored at both ends: a regex over the raw text accepted
+            # broken JSON, a command with the wrong variable prefix, and a version string sitting in any other member.
             $p = Join-Path $RepoRoot $src.Path
             if (-not (Test-Path $p)) { Fail "mcp json not found: $($src.Path)" }
-            $m = [regex]::Match((Get-Content -Raw $p), '/versions/(\d+\.\d+\.\d+)/clavity-ls\.exe')
-            if (-not $m.Success) { Fail "no '/versions/<x.y.z>/clavity-ls.exe' command in $($src.Path)" }
+            try { $obj = Get-Content -Raw $p | ConvertFrom-Json }
+            catch { Fail "malformed JSON in $($src.Path): $($_.Exception.Message)" }
+            $cmd = $null
+            try { $cmd = [string]$obj.mcpServers.'clavity-ls'.command } catch { $cmd = $null }
+            $m = [regex]::Match("$cmd", '^\$\{CLAUDE_PLUGIN_DATA\}/versions/(\d+\.\d+\.\d+)/clavity-ls\.exe$')
+            if (-not $m.Success) { Fail "mcpServers.clavity-ls.command in $($src.Path) must be `\${CLAUDE_PLUGIN_DATA}/versions/<x.y.z>/clavity-ls.exe (got: '$cmd')" }
             return $m.Groups[1].Value
         }
         'cargo' {

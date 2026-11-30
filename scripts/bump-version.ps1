@@ -70,6 +70,8 @@ function Set-McpJsonVersion([string]$relPath) {
     $c = Get-Content -Raw $p
     $rx = [regex]'(/versions/)\d+\.\d+\.\d+(/clavity-ls\.exe)'
     if (-not $rx.IsMatch($c)) { Die "no '/versions/<x.y.z>/clavity-ls.exe' command in $relPath" }
+    # Exactly one: a second occurrence (another member naming a version) would otherwise be silently left behind.
+    if ($rx.Matches($c).Count -ne 1) { Die "$relPath names a /versions/<x.y.z>/clavity-ls.exe path $($rx.Matches($c).Count) times; expected exactly one" }
     $new = $rx.Replace($c, "`${1}$Version`${2}", 1)
     if ($new -ne $c) { Set-Content -LiteralPath $p -Value $new -NoNewline }
     Write-Host "  mcp  $relPath -> $Version"

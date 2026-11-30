@@ -239,6 +239,8 @@ The last three are conditional, listed in `### conditional`. A listed line is do
 | agy-shield-lib.Tests.ps1 | agy-shield-lib.sh.the debounce key.a failed shield write OUTSIDE a git repository is reported, not swallowed | NotAsRoot | read-only is not enforced for this user |
 | agy-shield-lib.Tests.ps1 | agy-shield-lib.sh.the debounce key.when the fallback append ALSO fails it says the directory is NOT protected | NotAsRoot | read-only is not enforced for this user |
 | docs-audit-reminder.Tests.ps1 | docs-audit-reminder.sh.reports an UNREADABLE view as unrecognisable rather than passing it silently | NotAsRoot | this host does not enforce the read deny against the hook process |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).an unrefreshable stable entry does not hide UNVERIFIED or the /mcp hint of a first install | NotAsRoot | root ignores a read-only directory, so the stable entry cannot be made unrefreshable |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).reports an unrefreshable stable entry as such, keeps the old entry, and leaves the stamp unadvanced | NotAsRoot | root ignores a read-only directory, so the stable entry cannot be made unrefreshable |
 | generate-cheatsheet-literals.Tests.ps1 | generate-cheatsheet-literals.ps1.is ALL-OR-NOTHING across the two targets - a failed C# write does not leave rust rewritten | NotAsRoot | root writes a read-only file, so the write cannot be made to fail |
 | path-lib.Tests.ps1 | Get-RootRelativePath.accepts a PATH spelled in different casing from the disk, because NTFS is case-insensitive | FsFeature:case-insensitive | - |
 | path-lib.Tests.ps1 | Get-RootRelativePath.normalises an UPPERCASE root | FsFeature:case-insensitive | - |
@@ -266,6 +268,12 @@ The last three are conditional, listed in `### conditional`. A listed line is do
 | clavity-ls-launcher-lib.Tests.ps1 | clavity-ls-launcher-lib.repairs a symlink into another data dir | LinuxOnly | - |
 | clavity-ls-launcher-lib.Tests.ps1 | clavity-ls-launcher-lib.returns 3 and says NOT on PATH once per version when ~/.local/bin is not on PATH | LinuxOnly | - |
 | clavity-ls-launcher-lib.Tests.ps1 | clavity-ls-launcher-lib.unix steady state runs on builtins alone: exit 0 and silence with PATH holding only the link dir | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).an unrefreshable stable entry does not hide UNVERIFIED or the /mcp hint of a first install | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).installs into its own versions directory and points the stable bin entry at it | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).leaves a previously installed version byte-for-byte and inode-for-inode untouched when a new one arrives | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).leaves no .new or .old file in bin after an install that replaced a regular-file entry (link strategy) | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).prunes version directories older than a week but keeps the current and the previous one | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).reports an unrefreshable stable entry as such, keeps the old entry, and leaves the stamp unadvanced | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.after a successful fetch, the launcher exists | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.on the stamp-current path, creates the launcher and stays silent when ~/.local/bin is on PATH | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.on the stamp-current path, says NOT on PATH once when ~/.local/bin is off PATH | LinuxOnly | - |

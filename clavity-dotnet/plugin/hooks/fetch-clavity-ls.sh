@@ -117,39 +117,87 @@ esac
 # Issue #156: "installed" now also needs the versioned binary the MCP server runs from. [ -x ] is a builtin: still 0 spawns.
 _st=''
 IFS= read -r _st 2>/dev/null < "$STAMP"
+_st=${_st%$'\r'}    # a stamp edited on Windows (Notepad, Set-Content) ends in CR LF; read strips only the LF
 if [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
 
 # Point the stable entry (TARGET) at the installed versioned binary WITHOUT overwriting a file a running process may be using.
-#   link (Unix; default where the platform makes real symlinks): a relative symlink. A process started through any name for it
-#     resolves to the versioned path, so repointing the link never reaches it (measured on .NET 10.0.115).
+#   link (Unix; default where the platform makes real symlinks): a relative symlink, staged under a temporary name and RENAMED over
+#     the entry (ln -sfn would unlink the live name first). A process started through any name for it resolves to the versioned
+#     path, so repointing the link never reaches it (measured on .NET 10.0.115).
 #   copy (Windows / Git Bash, where `ln -s` makes a COPY; or when a link cannot be made): copy to a staging name in the SAME
 #     directory (so the rename below is atomic), move the old entry ASIDE to TARGET.old.<pid> (Windows allows renaming a
-#     running exe, never deleting or overwriting it), then move the staged copy into place. A failure restores the old entry.
-#     Anything running from the moved-aside file keeps working only until it next loads an assembly - the unavoidable cost of a
-#     stable NAME - so the MCP server never uses this name. TARGET.old.* from EARLIER runs are removed best-effort first (a running one stays).
+#     running exe, never deleting or overwriting it), then move the staged copy into place. A failure restores the old entry, but
+#     only if nothing took its place meanwhile (a concurrent run may have installed a newer one). Anything running from the
+#     moved-aside file keeps working only until it next loads an assembly - the unavoidable cost of a stable NAME - so the MCP
+#     server never uses this name.
 # CLAVITY_STABLE_ENTRY=link|copy forces a strategy (the tests exercise the Windows one on Linux). Returns 0 ok, 1 failed.
-# The stable entry is only a convenience for a terminal; a failure to refresh it must not read as a failed install, so it has its
-# own messages (never _note, whose "install clavity-ls manually" tail would contradict them).
+# The stable entry and the stamp are conveniences around an install that already succeeded, so a failure to write them has its
+# own messages (never _note, whose "install clavity-ls manually" tail would contradict them). _stable_fail / _stamp_fail only
+# BUILD the text: the resume path says it alone, the install path appends it to its one success message (Claude Code reads ONE
+# JSON object per hook run).
 _stable_fail() {
-  msg_stable="[clavity-ls] $1 could not refresh $TARGET (a clavity-ls started from it may still be running); the plugin's MCP server runs from $VERBIN and is unaffected. Close that clavity-ls and start a new session to refresh it."
-  _say "$msg_stable"
+  msg_stable="[clavity-ls] Could not refresh $TARGET (a clavity-ls started from it may still be running); the plugin's MCP server runs from $VERBIN and is unaffected. Close that clavity-ls and start a new session to refresh it."
+}
+_stamp_fail() {
+  msg_stamp="[clavity-ls] Could not record version $VER in $STAMP; the plugin's MCP server runs from $VERBIN and is unaffected, and the next session checks again."
 }
 _stable_mode=${CLAVITY_STABLE_ENTRY:-}
 if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
-_stable_copy() {
-  local _new="$TARGET.new.$$" _old="$TARGET.old.$$"
-  rm -f "$TARGET".old.* 2>/dev/null   # leftovers of EARLIER runs only (a running one stays); NEVER .new.*: that may be a concurrent run's staging file
-  cp -f "$VERBIN" "$_new" 2>/dev/null && chmod +x "$_new" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
-  if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
-    mv -f "$TARGET" "$_old" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
-  fi
-  mv -f "$_new" "$TARGET" 2>/dev/null || { mv -f "$_old" "$TARGET" 2>/dev/null; rm -f "$_new" 2>/dev/null; return 1; }
+
+# True (0) when dotted-numeric $1 is strictly NEWER than $2; anything that is not digits and dots (an empty or hostile stamp) is
+# never "newer". Builtins only: a numeric compare, so 9.9.10 beats 9.9.9 (a string compare would not).
+_ver_gt() {
+  local a b i x y
+  case "$1$2" in ''|*[!0-9.]*) return 1 ;; esac
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for i in 0 1 2; do
+    x=$((10#${a[i]:-0})); y=$((10#${b[i]:-0}))
+    [ "$x" -gt "$y" ] && return 0
+    [ "$x" -lt "$y" ] && return 1
+  done
+  return 1
+}
+
+# Remove leftovers of EARLIER, dead runs. A staging or moved-aside file nobody can still be using is more than 10 minutes old (this
+# hook's own timeout is 120 s); a younger one may be a concurrent run's in-flight file or its rollback copy, so it is left alone.
+# Best effort: a running exe stays.
+_sweep_stale() {
+  find "$BIN_DIR" -maxdepth 1 \( -name 'clavity-ls.exe.old.*' -o -name 'clavity-ls.exe.new.*' -o -name '.clavity-ls.version.new.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
+  find "$VERDIR" -maxdepth 1 -name '.clavity-ls.new.*' -mmin +10 -exec rm -f {} + 2>/dev/null
   return 0
 }
+
+# The stamp is replaced by a RENAME, never truncated in place (a concurrent reader would see an empty stamp), and a failure is
+# reported to the caller instead of ignored. Returns 0 ok, 1 failed.
+_stamp_write() {
+  printf '%s' "$VER" > "$STAMP.new.$$" 2>/dev/null && mv -f "$STAMP.new.$$" "$STAMP" 2>/dev/null && return 0
+  rm -f "$STAMP.new.$$" 2>/dev/null
+  return 1
+}
+
+_stable_copy() {
+  local _new="$TARGET.new.$$" _old="$TARGET.old.$$"
+  cp -f "$VERBIN" "$_new" 2>/dev/null && chmod +x "$_new" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
+  if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+    # Losing this race (a concurrent run moved the entry away first) is fine: it is gone either way. Only a failure that leaves
+    # the entry in place means it is held.
+    mv -f "$TARGET" "$_old" 2>/dev/null || { [ ! -e "$TARGET" ] && [ ! -L "$TARGET" ]; } || { rm -f "$_new" 2>/dev/null; return 1; }
+  fi
+  if mv -f "$_new" "$TARGET" 2>/dev/null; then return 0; fi
+  # Placing failed: put the old entry back only if nothing has taken its place meanwhile.
+  [ -e "$TARGET" ] || [ -L "$TARGET" ] || mv -f "$_old" "$TARGET" 2>/dev/null
+  rm -f "$_new" 2>/dev/null
+  return 1
+}
 _stable_entry() {
+  local _l="$TARGET.new.$$"
   [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
+  _sweep_stale
   if [ "$_stable_mode" = link ]; then
-    ln -sfn "../versions/$VER/clavity-ls.exe" "$TARGET" 2>/dev/null && [ -x "$TARGET" ] && return 0
+    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -x "$TARGET" ]; then return 0; fi
+    rm -f "$_l" 2>/dev/null
   fi
   _stable_copy
 }
@@ -157,13 +205,14 @@ _stable_entry() {
 # Resume: the versioned binary is complete (a previous run placed it and was interrupted before the stable entry or the stamp):
 # nothing to download. It is never rewritten.
 if [ -x "$VERBIN" ]; then
-  if _stable_entry; then
-    printf '%s' "$VER" > "$STAMP"
-    rm -f "$STAMP.fail" 2>/dev/null
-    _launcher
-    exit 0
-  fi
-  _stable_fail "$VERBIN is installed, but"; exit 0
+  # An OLDER plugin version running here (compact or clear in a live older session, or a rollback) must not downgrade the stable
+  # entry or the stamp that a newer version activated: the stamp is what protects the newer version's directory from the prune.
+  if _ver_gt "$_st" "$VER" && [ -x "$TARGET" ]; then _launcher; exit 0; fi
+  if ! _stable_entry; then _stable_fail; _say "$msg_stable"; exit 0; fi
+  if ! _stamp_write; then _stamp_fail; _say "$msg_stamp"; exit 0; fi
+  rm -f "$STAMP.fail" 2>/dev/null
+  _launcher
+  exit 0
 fi
 
 for _t in curl tar; do command -v "$_t" >/dev/null 2>&1 || { _note "'$_t' not found (needed to auto-fetch)"; exit 0; }; done
@@ -264,10 +313,17 @@ if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null; then
 else
   rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0
 fi
-# The stamp is written only once the stable entry points at the new binary; if that fails the next run resumes from VERBIN
-# without downloading again (see Resume above).
-_stable_entry || { _stable_fail "Installed $VERBIN, but"; exit 0; }
-printf '%s' "$VER" > "$STAMP"
+# The stamp is written only once the stable entry points at the new binary; if either fails the next run resumes from VERBIN
+# without downloading again (see Resume above), and the one success message below says what could not be done.
+_fail_note=''
+if _ver_gt "$_st" "$VER" && [ -x "$TARGET" ]; then
+  :   # a NEWER version is the active one (this is an older plugin session, or a rollback): this version's binary is installed for
+      # its own MCP server, but the stable entry and the stamp stay with the newer one (see Resume above)
+elif _stable_entry; then
+  _stamp_write || { _stamp_fail; _fail_note=${msg_stamp#"[clavity-ls] "}; }
+else
+  _stable_fail; _fail_note=${msg_stable#"[clavity-ls] "}
+fi
 rm -f "$FAIL_STAMP" 2>/dev/null
 # Prune version directories older than a week, never the current one or the one the stamp named before this run. A process
 # started from an old version needs its directory until it exits, so age (not "everything but current") is the rule; a delete
@@ -276,5 +332,5 @@ find "$DATA/versions" -mindepth 1 -maxdepth 1 -type d -mtime +7 ! -name "$VER" !
 msg_ok="[clavity-ls] fetched $ASSET -> $VERBIN. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 msg_unverified="[clavity-ls] fetched $ASSET -> $VERBIN, installed UNVERIFIED: the release publishes no .sha256 asset to check it against. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 _launcher_collect=1; _launcher; _launcher_collect=
-if [ "$_unverified" -eq 1 ]; then _say "$msg_unverified${_lnote:+ $_lnote}"; else _say "$msg_ok${_lnote:+ $_lnote}"; fi
+if [ "$_unverified" -eq 1 ]; then _say "$msg_unverified${_lnote:+ $_lnote}${_fail_note:+ $_fail_note}"; else _say "$msg_ok${_lnote:+ $_lnote}${_fail_note:+ $_fail_note}"; fi
 exit 0

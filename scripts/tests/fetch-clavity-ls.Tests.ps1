@@ -659,7 +659,8 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
     # A bin directory that cannot be written: the stable entry cannot be refreshed. The install itself succeeded, so the message
     # must say THAT (and not "install clavity-ls manually"), the old entry must be intact, and the stamp must NOT advance so the
     # next session resumes from the installed binary instead of downloading again.
-    It 'reports an unrefreshable stable entry as such, keeps the old entry, and leaves the stamp unadvanced' -Tag 'LinuxOnly' -Skip:($IsWindows -or ((& id -u) -eq '0')) {
+    It 'reports an unrefreshable stable entry as such, keeps the old entry, and leaves the stamp unadvanced' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: root ignores a read-only directory, so the stable entry cannot be made unrefreshable'; return }
         foreach ($mode in 'link', 'copy') {
             $fx = New-Fx
             $bin = Join-Path $fx.Data 'bin'
@@ -684,6 +685,209 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
                 & $script:Bash -c 'chmod -R u+w "$1"' _ ($fx.Root -replace '\\', '/')
                 Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue
             }
+        }
+    }
+
+    BeforeAll {
+        # Test shims that make a race or a lock reproducible: a bash script placed first on the hook's PATH. mv behaves as mv unless a
+        # FAKE_MV_* variable asks it to FAIL a placement (the `.new.` staging file renamed onto a name ending FAKE_MV_FAIL_SUFFIX),
+        # optionally leaving FAKE_MV_RACER in the destination as a concurrent run would; FAKE_MV_ASIDE_VANISHES makes the
+        # move-aside lose a race (the entry was already moved away). ln only LOGS its arguments, then runs the real ln.
+        function Add-Shim($Fx, [string]$Name, [string]$Body) {
+            $path = Join-Path $Fx.Shim $Name
+            [IO.File]::WriteAllText($path, $Body)
+            Set-ShimExecutable -Path $path
+        }
+        function Add-MvShim($Fx) {
+            Add-Shim $Fx 'mv' @'
+#!/usr/bin/env bash
+last="${!#}"; hasnew=0; for a in "$@"; do case "$a" in *.new.*) hasnew=1;; esac; done
+if [ -n "${FAKE_MV_FAIL_SUFFIX:-}" ] && [ "$hasnew" = 1 ] && [[ "$last" == *"$FAKE_MV_FAIL_SUFFIX" ]]; then
+  [ -n "${FAKE_MV_RACER:-}" ] && printf '%s' "$FAKE_MV_RACER" > "$last"
+  exit 1
+fi
+if [ -n "${FAKE_MV_ASIDE_VANISHES:-}" ] && [[ "$last" == *.old.* ]]; then
+  for a in "$@"; do case "$a" in -*) ;; *) rm -f "$a"; break;; esac; done
+  exit 1
+fi
+exec /usr/bin/mv "$@"
+'@
+        }
+        function Add-LnShim($Fx) {
+            Add-Shim $Fx 'ln' @'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_LN_LOG"
+exec /usr/bin/ln "$@"
+'@
+        }
+        function Set-OldAge([string]$Path, [int]$Hours) { (Get-Item -LiteralPath $Path -Force).LastWriteTime = (Get-Date).AddHours(-$Hours) }
+    }
+
+    # --- capstone round 1 (issue #156): each row below names the defect it pins and fails with that defect present ---
+    It 'does not downgrade the stable entry or the stamp when an OLDER plugin version runs (compact or clear in a live older session)' {
+        foreach ($case in @(@{ Stamp = '9.9.10'; Note = 'numeric, not lexical: 9.9.10 is newer than 9.9.9' }, @{ Stamp = '10.0.0'; Note = 'major' })) {
+            $fx = New-Fx
+            try {
+                Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'                    # 9.9.9 installed and active
+                $bin = Join-Path $fx.Data 'bin'
+                [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), $case.Stamp)   # a NEWER version was activated since
+                [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'NEWER-ENTRY'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+                $res = Invoke-Fetch $fx 'fail'                                                  # this session runs 9.9.9, already installed
+                $res.StdOut | Should -BeNullOrEmpty -Because $case.Note
+                Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'NEWER-ENTRY' -Because $case.Note
+                Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly $case.Stamp -Because $case.Note
+            } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    It 'still upgrades the stable entry and the stamp when the stamp names an OLDER version' {
+        $fx = New-Fx
+        try {
+            Set-Installed $fx
+            $bin = Join-Path $fx.Data 'bin'
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'STALE'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+            Invoke-Fetch $fx 'fail' | Out-Null
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
+            Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'BIN' -Because 'a resume must actually refresh a stale entry'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'refetches when the stamp and the stable entry are current but the versioned binary is missing' {
+        $fx = New-Fx
+        try {
+            # A COPY entry is a regular file, so it stays executable when versions/ goes away: only the VERBIN guard can notice. (A
+            # symlink entry would dangle and trip the TARGET guard by itself, which would hide a missing VERBIN guard.)
+            $copy = @{ CLAVITY_STABLE_ENTRY = 'copy' }
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra $copy) | Should -Match 'fetched'
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'versions') -Recurse -Force
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra $copy) | Should -Match 'fetched' -Because 'the MCP server runs from the versioned binary'
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'keeps the previous version when the stamp has Windows line endings, and stays quiet on a CRLF stamp for the current one' {
+        $fx = New-Fx
+        try {
+            $v = Join-Path $fx.Data 'versions'
+            foreach ($n in '9.9.8', '9.9.7') {
+                New-Item -ItemType Directory -Force -Path (Join-Path $v $n) | Out-Null
+                [IO.File]::WriteAllText((Join-Path $v "$n/clavity-ls.exe"), $n)
+                Set-OldAge (Join-Path $v $n) (24 * 30)
+            }
+            New-Item -ItemType Directory -Force -Path (Join-Path $fx.Data 'bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'bin/.clavity-ls.version'), "9.9.8`r`n")   # Notepad / Set-Content
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            Test-Path -LiteralPath (Join-Path $v '9.9.8') | Should -BeTrue -Because 'the CR must not hide the previous version from the prune'
+            Test-Path -LiteralPath (Join-Path $v '9.9.7') | Should -BeFalse
+            # Steady state with a CRLF stamp for THIS version: nothing is rewritten.
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
+            [IO.File]::WriteAllText($stamp, "9.9.9`r`n")
+            (Invoke-Fetch $fx 'fail').StdOut | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly "9.9.9`r`n" -Because 'steady state rewrites nothing'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'sweeps only STALE leftovers of earlier runs, never a fresh in-flight .old or .new file' {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            foreach ($n in 'clavity-ls.exe.old.111', 'clavity-ls.exe.new.333', '.clavity-ls.version.new.555') { [IO.File]::WriteAllText((Join-Path $bin $n), 'x'); Set-OldAge (Join-Path $bin $n) 3 }
+            foreach ($n in 'clavity-ls.exe.old.222', 'clavity-ls.exe.new.444') { [IO.File]::WriteAllText((Join-Path $bin $n), 'fresh') }
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched'
+            foreach ($n in 'clavity-ls.exe.old.111', 'clavity-ls.exe.new.333', '.clavity-ls.version.new.555') { Test-Path -LiteralPath (Join-Path $bin $n) | Should -BeFalse -Because "$n is hours old" }
+            foreach ($n in 'clavity-ls.exe.old.222', 'clavity-ls.exe.new.444') { Test-Path -LiteralPath (Join-Path $bin $n) | Should -BeTrue -Because "$n may belong to a concurrent run" }
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'leaves no .new or .old file in bin after an install that replaced a regular-file entry (link strategy)' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'FLAT-OLD'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            @(Get-ChildItem -LiteralPath $bin -Force | Where-Object Name -Match '\.(new|old)\.' ).Count | Should -Be 0
+            (Get-Item -LiteralPath (Join-Path $bin 'clavity-ls.exe')).LinkType | Should -BeExactly 'SymbolicLink'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'points the stable link by staging a new link and renaming it, never by ln -f over the live name' {
+        $fx = New-Fx
+        try {
+            Add-LnShim $fx
+            $log = Join-Path $fx.Root 'ln.log'
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_LN_LOG = ($log -replace '\\', '/'); CLAVITY_STABLE_ENTRY = 'link' }) | Should -Match 'fetched'
+            # Only the links made INSIDE the plugin's bin/ (the PATH launcher's own ln into ~/.local/bin is a different link).
+            $calls = @(Get-Content -LiteralPath $log | Where-Object { ($_ -split '\s+')[-1] -match '/data/bin/' })
+            $calls.Count | Should -BeGreaterThan 0
+            foreach ($c in $calls) { $c | Should -Not -Match '(^|\s)-\w*f' -Because "ln -f/-sfn unlinks the live name first: $c" ; $c | Should -Match '\.new\.\d+$' -Because $c }
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'defaults to the COPY strategy on win-x64, where Git Bash ln -s only copies' {
+        $fx = New-Fx
+        try {
+            $p = $fx.Srv -replace '\\', '/'
+            $winAsset = 'clavity-ls-win-x64-9.9.9.tar.gz'
+            & $script:Bash -c "cd '$p' && printf 'BIN' > clavity-ls.exe && tar -czf $winAsset clavity-ls.exe && rm clavity-ls.exe && sha256sum $winAsset > $winAsset.sha256"
+            $res = Invoke-Fetch $fx 'ok' -OsType 'msys' -Extra @{ FAKE_ASSET = $winAsset; CLAVITY_SKIP_PATH = '1' }
+            Get-Message $res | Should -Match ([regex]::Escape("fetched $winAsset"))
+            $stable = Join-Path $fx.Data 'bin/clavity-ls.exe'
+            (Get-Item -LiteralPath $stable).LinkType | Should -BeNullOrEmpty -Because 'win-x64 selects the copy strategy without any override'
+            Get-Content -Raw -LiteralPath $stable | Should -BeExactly 'BIN'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'restores the old stable entry when placing the new copy fails, and does not clobber an entry a concurrent run installed meanwhile' {
+        foreach ($racer in '', 'NEWER-FROM-OTHER-RUN') {
+            $fx = New-Fx
+            try {
+                Add-MvShim $fx
+                $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+                [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'FLAT-OLD'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+                [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+                $extra = @{ CLAVITY_STABLE_ENTRY = 'copy'; FAKE_MV_FAIL_SUFFIX = '/bin/clavity-ls.exe' }
+                if ($racer) { $extra.FAKE_MV_RACER = $racer }
+                $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra $extra)
+                $msg | Should -Match 'could not refresh'
+                $expect = if ($racer) { $racer } else { 'FLAT-OLD' }
+                Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly $expect -Because "racer='$racer'"
+                Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.8' -Because 'a failed refresh never advances the stamp'
+            } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    It 'treats losing the move-aside race (the entry was already moved away) as success, not as a failed refresh' {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'FLAT-OLD'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+            $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy'; FAKE_MV_ASIDE_VANISHES = '1' })
+            $msg | Should -Not -Match 'could not refresh'
+            Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'BIN'
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'writes the stamp atomically and reports a stamp it cannot write instead of claiming a clean install' {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_FAIL_SUFFIX = '.clavity-ls.version' })
+            $msg | Should -Match 'could not record'
+            $msg | Should -Match 'fetched' -Because 'the binary itself was installed'
+            Test-Path -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeFalse
+            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'bin') -Force | Where-Object Name -Match '\.version\.new\.').Count | Should -Be 0 -Because 'the temp stamp is removed on failure'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'an unrefreshable stable entry does not hide UNVERIFIED or the /mcp hint of a first install' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        $bin = Join-Path $fx.Data 'bin'
+        try {
+            New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            & $script:Bash -c 'chmod a-w "$1"' _ ($bin -replace '\\', '/')
+            if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: root ignores a read-only directory, so the stable entry cannot be made unrefreshable'; return }
+            $c = Get-Content -Raw -LiteralPath (Join-Path $fx.Shim 'curl')   # a curl mode that lists the archive but no .sha256 (as above)
+            $c = $c.Replace("  ok) printf", "  nosum) printf '[{`"assets`":[{`"name`":`"%s`",`"browser_download_url`":`"https://x/d/%s`"}]}]' `"`$FAKE_ASSET`" `"`$FAKE_ASSET`";;`n  ok) printf")
+            [IO.File]::WriteAllText((Join-Path $fx.Shim 'curl'), $c)
+            $msg = Get-Message (Invoke-Fetch $fx 'nosum')
+            $msg | Should -Match 'UNVERIFIED'
+            $msg | Should -Match '/mcp'
+            $msg | Should -Match 'could not refresh'
+        } finally {
+            & $script:Bash -c 'chmod -R u+w "$1"' _ ($fx.Root -replace '\\', '/')
+            Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }
