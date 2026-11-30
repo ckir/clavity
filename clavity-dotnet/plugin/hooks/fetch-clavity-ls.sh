@@ -144,27 +144,47 @@ _stamp_fail() {
 _stable_mode=${CLAVITY_STABLE_ENTRY:-}
 if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
 
-# True (0) when dotted-numeric $1 is strictly NEWER than $2; anything that is not digits and dots (an empty or hostile stamp) is
-# never "newer". Builtins only: a numeric compare, so 9.9.10 beats 9.9.9 (a string compare would not).
+# _epoch sets _E with the bash builtin (no process: hook-spawn-budget.Rows.ps1 pins this hook's process counts, and a process is
+# costly under Git Bash on Windows); bash 3.2 (macOS) has no %(...)T, so it falls back to date +%s.
+_epoch() { printf -v _E '%(%s)T' -1 2>/dev/null || _E=$(date +%s 2>/dev/null); }
+
+# True (0) when version $1 is strictly NEWER than $2. Both must be EXACTLY major.minor.patch with 1-9 digits per part (the shape
+# bump-version.ps1 and check-versions.ps1 enforce for the plugin); anything else - an empty, garbled or hostile stamp, a prerelease
+# - is never "newer". Builtins only (no process, no here-string: bash 3.2 writes a here-string to $TMPDIR), a numeric compare so
+# 9.9.10 beats 9.9.9, and LC_ALL=C so [0-9] is the ASCII digits whatever the locale.
 _ver_gt() {
-  local a b i x y
-  case "$1$2" in ''|*[!0-9.]*) return 1 ;; esac
-  [ -n "$1" ] && [ -n "$2" ] || return 1
-  IFS=. read -r -a a <<< "$1"
-  IFS=. read -r -a b <<< "$2"
-  for i in 0 1 2; do
-    x=$((10#${a[i]:-0})); y=$((10#${b[i]:-0}))
-    [ "$x" -gt "$y" ] && return 0
-    [ "$x" -lt "$y" ] && return 1
-  done
-  return 1
+  local LC_ALL=C re='^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})$' a1 a2 a3 b1 b2 b3
+  [[ $1 =~ $re ]] || return 1
+  a1=$((10#${BASH_REMATCH[1]})); a2=$((10#${BASH_REMATCH[2]})); a3=$((10#${BASH_REMATCH[3]}))
+  [[ $2 =~ $re ]] || return 1
+  b1=$((10#${BASH_REMATCH[1]})); b2=$((10#${BASH_REMATCH[2]})); b3=$((10#${BASH_REMATCH[3]}))
+  [ "$a1" -ne "$b1" ] && { [ "$a1" -gt "$b1" ]; return; }
+  [ "$a2" -ne "$b2" ] && { [ "$a2" -gt "$b2" ]; return; }
+  [ "$a3" -gt "$b3" ]
 }
 
-# Remove leftovers of EARLIER, dead runs. A staging or moved-aside file nobody can still be using is more than 10 minutes old (this
-# hook's own timeout is 120 s); a younger one may be a concurrent run's in-flight file or its rollback copy, so it is left alone.
-# Best effort: a running exe stays.
+# True when stamp $1 names a NEWER version that is really installed (its binary exists) and the stable entry exists: only then may
+# this older plugin run leave the stable entry and the stamp alone. A stamp naming a version that is not installed (a phantom, a
+# hand edit, a pruned directory) must not pin the entry forever.
+_newer_active() {
+  _ver_gt "$1" "$VER" && [ -x "$TARGET" ] && [ -x "$DATA/versions/$1/clavity-ls.exe" ]
+}
+
+# Remove leftovers of EARLIER, dead runs. A leftover nobody can still be using is more than 10 minutes old (this hook's own timeout
+# is 120 s); a younger one may be a concurrent run's in-flight file or its rollback copy, so it is left alone. Best effort: a
+# running exe stays. The moved-aside entry (TARGET.old.<epoch>.<pid>) carries the epoch of the MOVE in its name, because a rename
+# keeps the file's own modification time: a just-moved-aside copy of an old binary would otherwise look hours old and be swept
+# from under the run that may still need it as its rollback. The staging files are written fresh, so their mtime is honest.
 _sweep_stale() {
-  find "$BIN_DIR" -maxdepth 1 \( -name 'clavity-ls.exe.old.*' -o -name 'clavity-ls.exe.new.*' -o -name '.clavity-ls.version.new.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
+  local f e
+  _epoch
+  for f in "$TARGET".old.*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    e=${f##*.old.}; e=${e%%.*}
+    case "$e" in ''|*[!0-9]*) rm -f "$f" 2>/dev/null; continue ;; esac     # not a name this code writes
+    [ $((_E - e)) -gt 600 ] && rm -f "$f" 2>/dev/null
+  done
+  find "$BIN_DIR" -maxdepth 1 \( -name 'clavity-ls.exe.new.*' -o -name '.clavity-ls.version.new.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   find "$VERDIR" -maxdepth 1 -name '.clavity-ls.new.*' -mmin +10 -exec rm -f {} + 2>/dev/null
   return 0
 }
@@ -178,7 +198,8 @@ _stamp_write() {
 }
 
 _stable_copy() {
-  local _new="$TARGET.new.$$" _old="$TARGET.old.$$"
+  local _new="$TARGET.new.$$" _old
+  _epoch; _old="$TARGET.old.$_E.$$"
   cp -f "$VERBIN" "$_new" 2>/dev/null && chmod +x "$_new" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
   if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
     # Losing this race (a concurrent run moved the entry away first) is fine: it is gone either way. Only a failure that leaves
@@ -196,10 +217,34 @@ _stable_entry() {
   [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
   _sweep_stale
   if [ "$_stable_mode" = link ]; then
+    rm -f "$_l" 2>/dev/null     # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
     if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -x "$TARGET" ]; then return 0; fi
     rm -f "$_l" 2>/dev/null
   fi
   _stable_copy
+}
+
+# Make the stable entry and the stamp name this version, as ONE step serialized against a concurrent hook (a mkdir lock: atomic on
+# every platform here). Without it two hooks of different plugin versions interleave into a stamp naming one version over an entry
+# pointing at the other, which then passes the steady state forever; and a stamp read before a 30-120 s download is stale by the
+# time the download ends. The stamp is therefore RE-READ under the lock. A lock older than 3 minutes (the hook's timeout is 120 s)
+# belongs to a killed run and is reclaimed. Never waits: a run that cannot take the lock skips, and the next session checks again.
+# Returns 0 done, 1 stable entry failed, 2 stamp failed, 3 nothing to do (a newer version is active, or another run is on it).
+_activate() {
+  local _lk="$BIN_DIR/.stable.lock" _rc=0
+  [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
+  if ! mkdir "$_lk" 2>/dev/null; then
+    [ -d "$_lk" ] || return 1     # it cannot even be created (a read-only bin/): that is not "held", and the entry cannot be refreshed either
+    [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 3
+    rmdir "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null || return 3
+  fi
+  _st_now=''; IFS= read -r _st_now 2>/dev/null < "$STAMP"; _st_now=${_st_now%$'\r'}
+  if _newer_active "$_st_now"; then _rc=3
+  elif ! _stable_entry; then _rc=1
+  elif ! _stamp_write; then _rc=2
+  fi
+  rmdir "$_lk" 2>/dev/null
+  return $_rc
 }
 
 # Resume: the versioned binary is complete (a previous run placed it and was interrupted before the stable entry or the stamp):
@@ -207,10 +252,14 @@ _stable_entry() {
 if [ -x "$VERBIN" ]; then
   # An OLDER plugin version running here (compact or clear in a live older session, or a rollback) must not downgrade the stable
   # entry or the stamp that a newer version activated: the stamp is what protects the newer version's directory from the prune.
-  if _ver_gt "$_st" "$VER" && [ -x "$TARGET" ]; then _launcher; exit 0; fi
-  if ! _stable_entry; then _stable_fail; _say "$msg_stable"; exit 0; fi
-  if ! _stamp_write; then _stamp_fail; _say "$msg_stamp"; exit 0; fi
-  rm -f "$STAMP.fail" 2>/dev/null
+  # (Checked again under the lock in _activate; this first look keeps a compact in an old session from taking the lock at all.)
+  if _newer_active "$_st"; then _launcher; exit 0; fi
+  _activate
+  case $? in
+    1) _stable_fail; _say "$msg_stable"; exit 0 ;;
+    2) _stamp_fail; _say "$msg_stamp"; exit 0 ;;
+    0) rm -f "$STAMP.fail" 2>/dev/null ;;
+  esac
   _launcher
   exit 0
 fi
@@ -220,10 +269,7 @@ for _t in curl tar; do command -v "$_t" >/dev/null 2>&1 || { _note "'$_t' not fo
 ASSET="clavity-ls-$_rid-$VER.tar.gz"        # produced by build-dotnet.yml for every RID
 
 # Negative stamp: a failed lookup/download is not retried for FAIL_TTL seconds, so every startup/resume/clear/compact event in
-# the window returns at once instead of paying the network timeouts again. The stamp holds epoch seconds.
-# _epoch sets _E with the bash builtin (no process: hook-spawn-budget.Rows.ps1 pins this hook's process counts, and a process is
-# costly under Git Bash on Windows); bash 3.2 (macOS) has no %(...)T, so it falls back to date +%s.
-_epoch() { printf -v _E '%(%s)T' -1 2>/dev/null || _E=$(date +%s 2>/dev/null); }
+# the window returns at once instead of paying the network timeouts again. The stamp holds epoch seconds (_epoch: see above).
 FAIL_STAMP="$STAMP.fail"
 FAIL_TTL=600
 _E=''; _epoch; _now=$_E
@@ -316,19 +362,25 @@ fi
 # The stamp is written only once the stable entry points at the new binary; if either fails the next run resumes from VERBIN
 # without downloading again (see Resume above), and the one success message below says what could not be done.
 _fail_note=''
-if _ver_gt "$_st" "$VER" && [ -x "$TARGET" ]; then
-  :   # a NEWER version is the active one (this is an older plugin session, or a rollback): this version's binary is installed for
-      # its own MCP server, but the stable entry and the stamp stay with the newer one (see Resume above)
-elif _stable_entry; then
-  _stamp_write || { _stamp_fail; _fail_note=${msg_stamp#"[clavity-ls] "}; }
-else
-  _stable_fail; _fail_note=${msg_stable#"[clavity-ls] "}
-fi
+_activate
+case $? in
+  1) _stable_fail; _fail_note=${msg_stable#"[clavity-ls] "} ;;
+  2) _stamp_fail; _fail_note=${msg_stamp#"[clavity-ls] "} ;;
+esac
 rm -f "$FAIL_STAMP" 2>/dev/null
-# Prune version directories older than a week, never the current one or the one the stamp named before this run. A process
-# started from an old version needs its directory until it exits, so age (not "everything but current") is the rule; a delete
-# of a directory in use fails harmlessly on Windows. Install tail only: the steady state never gets here. Fail-open.
-find "$DATA/versions" -mindepth 1 -maxdepth 1 -type d -mtime +7 ! -name "$VER" ! -name "${_st:-.}" -exec rm -rf {} + 2>/dev/null
+# Prune version directories older than a week, except the current one, the stamp's before and after this run, and the three NEWEST
+# by modification time (a session on an older release may outlive a hotfix: its directory must survive more than one install).
+# A process started from an old version needs its directory until it exits, so age (not "everything but current") is the rule;
+# a delete of a directory in use fails harmlessly on Windows. Install tail only: the steady state never gets here. Fail-open.
+_keep=$(ls -1t "$DATA/versions" 2>/dev/null | head -n 3)
+find "$DATA/versions" -mindepth 1 -maxdepth 1 -type d -mtime +7 ! -name "$VER" ! -name "${_st:-.}" ! -name "${_st_now:-.}" -print 2>/dev/null |
+  while IFS= read -r _d; do
+    case "
+$_keep
+" in *"
+${_d##*/}
+"*) ;; *) rm -rf "$_d" 2>/dev/null ;; esac
+  done
 msg_ok="[clavity-ls] fetched $ASSET -> $VERBIN. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 msg_unverified="[clavity-ls] fetched $ASSET -> $VERBIN, installed UNVERIFIED: the release publishes no .sha256 asset to check it against. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 _launcher_collect=1; _launcher; _launcher_collect=
