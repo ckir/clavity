@@ -128,11 +128,17 @@ if [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; 
 #     Anything running from the moved-aside file keeps working only until it next loads an assembly - the unavoidable cost of a
 #     stable NAME - so the MCP server never uses this name. TARGET.old.* from EARLIER runs are removed best-effort first (a running one stays).
 # CLAVITY_STABLE_ENTRY=link|copy forces a strategy (the tests exercise the Windows one on Linux). Returns 0 ok, 1 failed.
+# The stable entry is only a convenience for a terminal; a failure to refresh it must not read as a failed install, so it has its
+# own messages (never _note, whose "install clavity-ls manually" tail would contradict them).
+_stable_fail() {
+  msg_stable="[clavity-ls] $1 could not refresh $TARGET (a clavity-ls started from it may still be running); the plugin's MCP server runs from $VERBIN and is unaffected. Close that clavity-ls and start a new session to refresh it."
+  _say "$msg_stable"
+}
 _stable_mode=${CLAVITY_STABLE_ENTRY:-}
 if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
 _stable_copy() {
   local _new="$TARGET.new.$$" _old="$TARGET.old.$$"
-  rm -f "$TARGET".old.* "$TARGET".new.* 2>/dev/null   # leftovers of EARLIER runs only (a running one stays); this run's aside is made below
+  rm -f "$TARGET".old.* 2>/dev/null   # leftovers of EARLIER runs only (a running one stays); NEVER .new.*: that may be a concurrent run's staging file
   cp -f "$VERBIN" "$_new" 2>/dev/null && chmod +x "$_new" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
   if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
     mv -f "$TARGET" "$_old" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
@@ -157,7 +163,7 @@ if [ -x "$VERBIN" ]; then
     _launcher
     exit 0
   fi
-  _note "could not refresh $TARGET (an older clavity-ls may be running from it); the plugin's MCP server runs from $VERBIN and is unaffected"; exit 0
+  _stable_fail "$VERBIN is installed, but"; exit 0
 fi
 
 for _t in curl tar; do command -v "$_t" >/dev/null 2>&1 || { _note "'$_t' not found (needed to auto-fetch)"; exit 0; }; done
@@ -248,12 +254,19 @@ chmod +x "$_bin" 2>/dev/null
 # later never sees a partial file, and an installed version is never overwritten (we only get here when VERBIN is not executable).
 mkdir -p "$VERDIR" 2>/dev/null || { _note "cannot create $VERDIR"; exit 0; }
 _stage="$VERDIR/.clavity-ls.new.$$"
-if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null && mv -f "$_stage" "$VERBIN" 2>/dev/null; then :; else
+if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null; then
+  # A concurrent hook (two worktrees, or startup plus resume) may have installed this version since the check at the top, and a
+  # server may already run from it: never rename over it (on Windows that would fail anyway). Already there counts as placed.
+  if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null
+  elif ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
+    if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
+  fi
+else
   rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0
 fi
 # The stamp is written only once the stable entry points at the new binary; if that fails the next run resumes from VERBIN
 # without downloading again (see Resume above).
-_stable_entry || { _note "installed $VERBIN but could not refresh $TARGET (an older clavity-ls may be running from it); the plugin's MCP server runs from $VERBIN and is unaffected"; exit 0; }
+_stable_entry || { _stable_fail "Installed $VERBIN, but"; exit 0; }
 printf '%s' "$VER" > "$STAMP"
 rm -f "$FAIL_STAMP" 2>/dev/null
 # Prune version directories older than a week, never the current one or the one the stamp named before this run. A process

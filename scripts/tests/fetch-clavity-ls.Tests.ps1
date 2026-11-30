@@ -53,7 +53,10 @@ while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -H) shift 2;; -*) sh
 [ -n "${FAKE_LOG:-}" ] && [ -n "$url" ] && printf '%s\n' "$url" >> "$FAKE_LOG"
 [ -n "${FAKE_ARGS:-}" ] && printf '%s\n' "$all" >> "$FAKE_ARGS"
 case "${FAKE_CURL:-ok}" in fail) exit 22;; esac
-if [ -n "$out" ]; then cp "$FAKE_SRV/${url##*/}" "$out" || exit 22; exit 0; fi
+if [ -n "$out" ]; then
+  [ -n "${FAKE_RACE_FILE:-}" ] && { mkdir -p "${FAKE_RACE_FILE%/*}"; printf RACER > "$FAKE_RACE_FILE"; chmod +x "$FAKE_RACE_FILE"; }
+  cp "$FAKE_SRV/${url##*/}" "$out" || exit 22; exit 0
+fi
 case "${FAKE_CURL:-ok}" in
   noasset) printf '[{"assets":[]}]';;
   shafirst) bad=${FAKE_ASSET//./x}; printf '[{"assets":[{"name":"%s","browser_download_url":"https://x/bad/%s"},{"name":"%s.sha256","browser_download_url":"https://x/s/%s.sha256"},{"name":"%s","browser_download_url":"https://x/d/%s"}]}]' "$bad" "$bad" "$FAKE_ASSET" "$FAKE_ASSET" "$FAKE_ASSET" "$FAKE_ASSET";;
@@ -162,7 +165,7 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
             $res.ExitCode | Should -Be 0
             $msg = Get-Message $res
             $msg | Should -Match 'release lookup failed'
-            $msg | Should -Match 'bin/clavity-ls\.exe'
+            $msg | Should -Match 'versions/9\.9\.9/clavity-ls\.exe'
             $res.StdErr | Should -Match 'release lookup failed'
             Test-Path (Join-Path $fx.Data 'bin/clavity-ls.exe') | Should -BeFalse
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
@@ -249,7 +252,7 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
             $odd = 'C:\Users\o"neil\data'
             $res = Invoke-Fetch $fx 'fail' -Data $odd
             $msg = Get-Message $res
-            $msg | Should -Match ([regex]::Escape('C:\Users\o"neil\data/bin/clavity-ls.exe'))
+            $msg | Should -Match ([regex]::Escape('C:\Users\o"neil\data/versions/9.9.9/clavity-ls.exe'))
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -259,7 +262,7 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
             $res = Invoke-Fetch $fx 'fail' -Data "C:\a`nb`tc\data"
             @($res.StdOut -split "`n").Count | Should -Be 1 -Because "a raw newline inside a JSON string splits the hook output: $($res.StdOut)"
             $msg = Get-Message $res
-            $msg | Should -Match ([regex]::Escape('C:\abc\data/bin/clavity-ls.exe'))
+            $msg | Should -Match ([regex]::Escape('C:\abc\data/versions/9.9.9/clavity-ls.exe'))
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -389,7 +392,7 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
         try {
             $odd = 'C:\a' + [char]1 + 'b' + [char]27 + 'c' + [char]31 + 'd e' + [char]127 + 'f\data'
             $msg = Get-Message (Invoke-Fetch $fx 'fail' -Data $odd)
-            $msg | Should -Match ([regex]::Escape('C:\abcd e' + [char]127 + 'f\data/bin/clavity-ls.exe')) -Because 'C0 (0x01-0x1f) is deleted, 0x20 and 0x7f are not'
+            $msg | Should -Match ([regex]::Escape('C:\abcd e' + [char]127 + 'f\data/versions/9.9.9/clavity-ls.exe')) -Because 'C0 (0x01-0x1f) is deleted, 0x20 and 0x7f are not'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -571,10 +574,10 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             [IO.File]::WriteAllText((Join-Path $old 'clavity-ls.exe'), 'OLD-BUILD'); Set-ShimExecutable -Path (Join-Path $old 'clavity-ls.exe')
             [IO.File]::WriteAllText((Join-Path $fx.Data 'bin/.clavity-ls.version'), '9.9.8')
             & $script:Bash -c 'ln -s ../versions/9.9.8/clavity-ls.exe "$1"' _ ((Join-Path $fx.Data 'bin/clavity-ls.exe') -replace '\\', '/')
-            $before = & $script:Bash -c 'stat -c "%i %s" "$1"' _ (($old -replace '\\', '/') + '/clavity-ls.exe')
+            $before = & $script:Bash -c 'ls -i "$1"; wc -c < "$1"' _ (($old -replace '\\', '/') + '/clavity-ls.exe')
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
             Get-Content -Raw -LiteralPath (Join-Path $old 'clavity-ls.exe') | Should -BeExactly 'OLD-BUILD'
-            (& $script:Bash -c 'stat -c "%i %s" "$1"' _ (($old -replace '\\', '/') + '/clavity-ls.exe')) | Should -BeExactly $before
+            (& $script:Bash -c 'ls -i "$1"; wc -c < "$1"' _ (($old -replace '\\', '/') + '/clavity-ls.exe')) | Should -BeExactly $before
             Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
             (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkTarget | Should -BeExactly '../versions/9.9.9/clavity-ls.exe'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
@@ -624,12 +627,63 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             }
             New-Item -ItemType Directory -Force -Path (Join-Path $fx.Data 'bin') | Out-Null
             [IO.File]::WriteAllText((Join-Path $fx.Data 'bin/.clavity-ls.version'), '9.9.8')   # the previous version
-            & $script:Bash -c 'touch -d "30 days ago" "$1/1.0.0" "$1/9.9.8"' _ ($v -replace '\\', '/')   # both old; 9.9.7 is fresh
+            foreach ($n in '1.0.0', '9.9.8') { (Get-Item -LiteralPath (Join-Path $v $n)).LastWriteTime = (Get-Date).AddDays(-30) }   # both old; 9.9.7 is fresh
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
             Test-Path -LiteralPath (Join-Path $v '1.0.0') | Should -BeFalse -Because 'old and neither current nor previous'
             Test-Path -LiteralPath (Join-Path $v '9.9.8') | Should -BeTrue -Because 'the previous version is kept however old'
             Test-Path -LiteralPath (Join-Path $v '9.9.7') | Should -BeTrue -Because 'it is recent'
             Test-Path -LiteralPath (Join-Path $v '9.9.9/clavity-ls.exe') | Should -BeTrue
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'never renames over a version a concurrent hook installed while this one was downloading' {
+        $fx = New-Fx
+        try {
+            $racer = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            $res = Invoke-Fetch $fx 'ok' -Extra @{ FAKE_RACE_FILE = ($racer -replace '\\', '/') }
+            Get-Message $res | Should -Match 'fetched' -Because 'already placed by the other run counts as placed, not as a failure'
+            Get-Content -Raw -LiteralPath $racer | Should -BeExactly 'RACER' -Because 'a server may already run from that file'
+            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'leaves a concurrent run''s staging file for the stable entry alone' {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe.new.4242'), 'IN-FLIGHT')
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched'
+            Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe.new.4242') | Should -BeExactly 'IN-FLIGHT'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # A bin directory that cannot be written: the stable entry cannot be refreshed. The install itself succeeded, so the message
+    # must say THAT (and not "install clavity-ls manually"), the old entry must be intact, and the stamp must NOT advance so the
+    # next session resumes from the installed binary instead of downloading again.
+    It 'reports an unrefreshable stable entry as such, keeps the old entry, and leaves the stamp unadvanced' -Tag 'LinuxOnly' -Skip:($IsWindows -or ((& id -u) -eq '0')) {
+        foreach ($mode in 'link', 'copy') {
+            $fx = New-Fx
+            $bin = Join-Path $fx.Data 'bin'
+            try {
+                New-Item -ItemType Directory -Force -Path $bin | Out-Null
+                [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'FLAT-OLD'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+                [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+                & $script:Bash -c 'chmod a-w "$1"' _ ($bin -replace '\\', '/')
+                $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = $mode })
+                $msg | Should -Match 'could not refresh' -Because "mode $mode"
+                $msg | Should -Match 'unaffected' -Because "mode $mode"
+                $msg | Should -Not -Match 'install clavity-ls manually' -Because "the install itself succeeded (mode $mode)"
+                Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
+                Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'FLAT-OLD' -Because "the old entry is untouched (mode $mode)"
+                Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.8' -Because "the stamp stays unadvanced (mode $mode)"
+                # The next session resumes from the installed binary WITHOUT downloading, and says the same thing again.
+                $log = Join-Path $fx.Root "curl-$mode.log"
+                $again = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = $mode; FAKE_LOG = ($log -replace '\\', '/') })
+                $again | Should -Match 'could not refresh' -Because "mode $mode"
+                Test-Path -LiteralPath $log | Should -BeFalse -Because "the resume path needs no download (mode $mode)"
+            } finally {
+                & $script:Bash -c 'chmod -R u+w "$1"' _ ($fx.Root -replace '\\', '/')
+                Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
