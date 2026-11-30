@@ -269,10 +269,12 @@ The last three are conditional, listed in `### conditional`. A listed line is do
 | clavity-ls-launcher-lib.Tests.ps1 | clavity-ls-launcher-lib.returns 3 and says NOT on PATH once per version when ~/.local/bin is not on PATH | LinuxOnly | - |
 | clavity-ls-launcher-lib.Tests.ps1 | clavity-ls-launcher-lib.unix steady state runs on builtins alone: exit 0 and silence with PATH holding only the link dir | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).an unrefreshable stable entry does not hide UNVERIFIED or the /mcp hint of a first install | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).does not treat a directory at the stable name as an installed link | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).installs into its own versions directory and points the stable bin entry at it | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).leaves a previously installed version byte-for-byte and inode-for-inode untouched when a new one arrives | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).leaves no .new or .old file in bin after an install that replaced a regular-file entry (link strategy) | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).prunes version directories older than a week but keeps the current and the previous one | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).releases the lock when the hook is TERMinated while holding it | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).reports an unrefreshable stable entry as such, keeps the old entry, and leaves the stamp unadvanced | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.after a successful fetch, the launcher exists | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.on the stamp-current path, creates the launcher and stays silent when ~/.local/bin is on PATH | LinuxOnly | - |

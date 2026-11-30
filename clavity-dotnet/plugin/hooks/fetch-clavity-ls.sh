@@ -182,7 +182,9 @@ _sweep_stale() {
     [ -e "$f" ] || [ -L "$f" ] || continue
     e=${f##*.old.}; e=${e%%.*}
     case "$e" in ''|*[!0-9]*) rm -f "$f" 2>/dev/null; continue ;; esac     # not a name this code writes
-    [ $((_E - e)) -gt 600 ] && rm -f "$f" 2>/dev/null
+    [ "${#e}" -le 12 ] || { rm -f "$f" 2>/dev/null; continue; }              # nor is this (and 10# below stops 08 being read as octal)
+    case "$_E" in ''|*[!0-9]*) continue ;; esac                              # no clock: cannot judge an age, leave it
+    [ $((_E - 10#$e)) -gt 600 ] && rm -f "$f" 2>/dev/null
   done
   find "$BIN_DIR" -maxdepth 1 \( -name 'clavity-ls.exe.new.*' -o -name '.clavity-ls.version.new.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   find "$VERDIR" -maxdepth 1 -name '.clavity-ls.new.*' -mmin +10 -exec rm -f {} + 2>/dev/null
@@ -218,32 +220,51 @@ _stable_entry() {
   _sweep_stale
   if [ "$_stable_mode" = link ]; then
     rm -f "$_l" 2>/dev/null     # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
-    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -x "$TARGET" ]; then return 0; fi
+    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
     rm -f "$_l" 2>/dev/null
   fi
   _stable_copy
 }
 
+# Cleanup on EVERY way out, including a signal (bash runs an EXIT trap on TERM/INT/HUP): the download directory, and the lock below.
+# A SIGKILL cannot be trapped; that is what the stale-lock reclaim is for.
+_tmp=''; _lock_held=''
+_cleanup() {
+  [ -n "$_tmp" ] && rm -rf "$_tmp"
+  [ -n "$_lock_held" ] && rmdir "$_lock_held" 2>/dev/null
+  return 0
+}
+trap _cleanup EXIT
+
 # Make the stable entry and the stamp name this version, as ONE step serialized against a concurrent hook (a mkdir lock: atomic on
 # every platform here). Without it two hooks of different plugin versions interleave into a stamp naming one version over an entry
 # pointing at the other, which then passes the steady state forever; and a stamp read before a 30-120 s download is stale by the
 # time the download ends. The stamp is therefore RE-READ under the lock. A lock older than 3 minutes (the hook's timeout is 120 s)
-# belongs to a killed run and is reclaimed. Never waits: a run that cannot take the lock skips, and the next session checks again.
-# Returns 0 done, 1 stable entry failed, 2 stamp failed, 3 nothing to do (a newer version is active, or another run is on it).
+# belongs to a killed run and is reclaimed - by ONE contender only (a second mkdir of "$_lk.reclaim" is the mutex), or two contenders
+# would each remove the lock the other had just taken. Never waits: a run that cannot take the lock skips, and the next session
+# checks again. Returns 0 done, 1 stable entry failed, 2 stamp failed, 3 nothing to do (a newer version is active),
+# 4 skipped (another run holds the lock: it owns the entry and the stamp, and the entry may not exist yet).
 _activate() {
-  local _lk="$BIN_DIR/.stable.lock" _rc=0
+  local _lk="$BIN_DIR/.stable.lock" _rc=0 _got
   [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
   if ! mkdir "$_lk" 2>/dev/null; then
     [ -d "$_lk" ] || return 1     # it cannot even be created (a read-only bin/): that is not "held", and the entry cannot be refreshed either
-    [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 3
-    rmdir "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null || return 3
+    [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 4
+    if ! mkdir "$_lk.reclaim" 2>/dev/null; then
+      [ -n "$(find "$_lk.reclaim" -maxdepth 0 -mmin +3 2>/dev/null)" ] && rmdir "$_lk.reclaim" 2>/dev/null   # a reclaimer that was itself killed
+      return 4
+    fi
+    rmdir "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null; _got=$?
+    rmdir "$_lk.reclaim" 2>/dev/null
+    [ "$_got" -eq 0 ] || return 4
   fi
+  _lock_held=$_lk
   _st_now=''; IFS= read -r _st_now 2>/dev/null < "$STAMP"; _st_now=${_st_now%$'\r'}
   if _newer_active "$_st_now"; then _rc=3
   elif ! _stable_entry; then _rc=1
   elif ! _stamp_write; then _rc=2
   fi
-  rmdir "$_lk" 2>/dev/null
+  rmdir "$_lk" 2>/dev/null; _lock_held=''
   return $_rc
 }
 
@@ -258,6 +279,7 @@ if [ -x "$VERBIN" ]; then
   case $? in
     1) _stable_fail; _say "$msg_stable"; exit 0 ;;
     2) _stamp_fail; _say "$msg_stamp"; exit 0 ;;
+    4) exit 0 ;;
     0) rm -f "$STAMP.fail" 2>/dev/null ;;
   esac
   _launcher
@@ -320,8 +342,7 @@ fi
 _sha() { if [ "$_hash" = sha256sum ]; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 
 mkdir -p "$BIN_DIR" || { _note "cannot create $BIN_DIR"; exit 0; }
-_tmp=$(mktemp -d 2>/dev/null) || { _note "mktemp failed"; exit 0; }
-trap 'rm -rf "$_tmp"' EXIT
+_tmp=$(mktemp -d 2>/dev/null) || { _note "mktemp failed"; exit 0; }   # removed by _cleanup (the EXIT trap, set above)
 curl -fsSL --connect-timeout 5 --max-time 90 "$_url" -o "$_tmp/$ASSET" 2>/dev/null || { _fail_stamp; _note "download failed: $_url"; exit 0; }
 
 # Verify sha256. A published checksum that cannot be fetched or does not match REFUSES the install (nothing placed, no version
@@ -362,8 +383,8 @@ fi
 # The stamp is written only once the stable entry points at the new binary; if either fails the next run resumes from VERBIN
 # without downloading again (see Resume above), and the one success message below says what could not be done.
 _fail_note=''
-_activate
-case $? in
+_activate; _arc=$?
+case $_arc in
   1) _stable_fail; _fail_note=${msg_stable#"[clavity-ls] "} ;;
   2) _stamp_fail; _fail_note=${msg_stamp#"[clavity-ls] "} ;;
 esac
@@ -372,17 +393,24 @@ rm -f "$FAIL_STAMP" 2>/dev/null
 # by modification time (a session on an older release may outlive a hotfix: its directory must survive more than one install).
 # A process started from an old version needs its directory until it exits, so age (not "everything but current") is the rule;
 # a delete of a directory in use fails harmlessly on Windows. Install tail only: the steady state never gets here. Fail-open.
-_keep=$(ls -1t "$DATA/versions" 2>/dev/null | head -n 3)
-find "$DATA/versions" -mindepth 1 -maxdepth 1 -type d -mtime +7 ! -name "$VER" ! -name "${_st:-.}" ! -name "${_st_now:-.}" -print 2>/dev/null |
-  while IFS= read -r _d; do
-    case "
+# The stamp is read AGAIN here: _activate may have returned before reading it, and it may have moved since the start of this run.
+_st_now=''; IFS= read -r _st_now 2>/dev/null < "$STAMP"; _st_now=${_st_now%$'\r'}
+# ls -1tp marks directories with a trailing slash, so a stray FILE in versions/ cannot take one of the three slots; an empty
+# list (ls failed) prunes nothing.
+# shellcheck disable=SC2010  # the names are x.y.z directories this hook created; they are only compared, never used as a path from ls
+_keep=$(ls -1tp "$DATA/versions" 2>/dev/null | grep '/$' | head -n 3)
+if [ -n "$_keep" ]; then
+  find "$DATA/versions" -mindepth 1 -maxdepth 1 -type d -mtime +7 ! -name "$VER" ! -name "${_st:-.}" ! -name "${_st_now:-.}" -print 2>/dev/null |
+    while IFS= read -r _d; do
+      case "
 $_keep
 " in *"
-${_d##*/}
+${_d##*/}/
 "*) ;; *) rm -rf "$_d" 2>/dev/null ;; esac
-  done
+    done
+fi
 msg_ok="[clavity-ls] fetched $ASSET -> $VERBIN. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 msg_unverified="[clavity-ls] fetched $ASSET -> $VERBIN, installed UNVERIFIED: the release publishes no .sha256 asset to check it against. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
-_launcher_collect=1; _launcher; _launcher_collect=
+[ "$_arc" -eq 4 ] || { _launcher_collect=1; _launcher; _launcher_collect=; }   # rc 4: another run owns the entry, which may not exist yet
 if [ "$_unverified" -eq 1 ]; then _say "$msg_unverified${_lnote:+ $_lnote}${_fail_note:+ $_fail_note}"; else _say "$msg_ok${_lnote:+ $_lnote}${_fail_note:+ $_fail_note}"; fi
 exit 0

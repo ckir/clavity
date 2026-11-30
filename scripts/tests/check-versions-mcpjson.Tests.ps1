@@ -65,7 +65,11 @@ Describe 'check-versions.ps1 reads the version out of .mcp.json (issue #156)' {
         $r = New-Tree
         try {
             Set-Mcp $r '${CLAUDE_PLUGIN_ROOT}/versions/0.21.0/clavity-ls.exe'
-            (Invoke-Script $r 'check-versions.ps1' @('dotnet')).Exit | Should -Not -Be 0
+            $res = Invoke-Script $r 'check-versions.ps1' @('dotnet')
+            $res.Exit | Should -Not -Be 0
+            # The exit code alone passed while the failure message itself threw ("The variable '$CLAUDE_PLUGIN_DATA' cannot be retrieved"): assert the message.
+            $res.Out | Should -Match 'must be \$\{CLAUDE_PLUGIN_DATA\}/versions/<x\.y\.z>/clavity-ls\.exe'
+            $res.Out | Should -Not -Match 'cannot be retrieved'
         } finally { Remove-TestPath $r }
     }
     It 'FAILS when the version path is in another member and the command names none' {
@@ -74,7 +78,10 @@ Describe 'check-versions.ps1 reads the version out of .mcp.json (issue #156)' {
             Set-Mcp $r '${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe'
             $p = Join-Path $r 'clavity-dotnet/plugin/.mcp.json'
             [IO.File]::WriteAllText($p, ((Get-Content -Raw $p) -replace '"CLAUDE_PLUGIN_ROOT"', '"NOTE": "/versions/0.21.0/clavity-ls.exe", "CLAUDE_PLUGIN_ROOT"'))
-            (Invoke-Script $r 'check-versions.ps1' @('dotnet')).Exit | Should -Not -Be 0
+            $res = Invoke-Script $r 'check-versions.ps1' @('dotnet')
+            $res.Exit | Should -Not -Be 0
+            $res.Out | Should -Match 'must be'
+            $res.Out | Should -Not -Match 'cannot be retrieved'
         } finally { Remove-TestPath $r }
     }
 }

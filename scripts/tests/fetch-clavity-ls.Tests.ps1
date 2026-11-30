@@ -711,6 +711,9 @@ if [ -n "${FAKE_MV_FAIL_SUFFIX:-}" ] && [ "$hasnew" = 1 ] && [[ "$last" == *"$FA
   [ -n "${FAKE_MV_RACER:-}" ] && printf '%s' "$FAKE_MV_RACER" > "$last"
   exit 1
 fi
+if [ -n "${FAKE_MV_KILL_PARENT:-}" ] && [[ "$last" == *.clavity-ls.version ]]; then
+  kill -TERM "$PPID"; sleep 2; exit 1
+fi
 if [ -n "${FAKE_MV_ASIDE_VANISHES:-}" ] && [[ "$last" == *.old.* ]]; then
   for a in "$@"; do case "$a" in -*) ;; *) rm -f "$a"; break;; esac; done
   exit 1
@@ -730,7 +733,7 @@ exec /usr/bin/ln "$@"
 
     # --- capstone round 1 (issue #156): each row below names the defect it pins and fails with that defect present ---
     It 'does not downgrade the stable entry or the stamp when an OLDER plugin version runs (compact or clear in a live older session)' {
-        foreach ($case in @(@{ Stamp = '9.9.10'; Note = 'numeric, not lexical: 9.9.10 is newer than 9.9.9' }, @{ Stamp = '10.0.0'; Note = 'major' })) {
+        foreach ($case in @(@{ Stamp = '9.9.10'; Note = 'numeric, not lexical: 9.9.10 is newer than 9.9.9' }, @{ Stamp = '10.0.0'; Note = 'major' }, @{ Stamp = '9.10.0'; Note = 'minor' })) {
             $fx = New-Fx
             try {
                 Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'                    # 9.9.9 installed and active
@@ -930,17 +933,19 @@ exec /usr/bin/ln "$@"
             } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
-    It 're-reads the stamp after the download: a newer version that finished installing meanwhile is not overwritten' {
-        $fx = New-Fx
-        try {
-            $d = $fx.Data -replace '\\', '/'
-            $snippet = "mkdir -p '$d/bin' '$d/versions/9.9.10'; printf NEWER > '$d/bin/clavity-ls.exe'; chmod +x '$d/bin/clavity-ls.exe'; printf 9.9.10 > '$d/bin/.clavity-ls.version'; printf B > '$d/versions/9.9.10/clavity-ls.exe'; chmod +x '$d/versions/9.9.10/clavity-ls.exe'"
-            $res = Invoke-Fetch $fx 'ok' -Extra @{ FAKE_ON_DOWNLOAD = $snippet; CLAVITY_STABLE_ENTRY = 'copy' }
-            Get-Message $res | Should -Match 'fetched' -Because 'this version is still installed for its own sessions'
-            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
-            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeExactly '9.9.10'
-            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe') | Should -BeExactly 'NEWER'
-        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    It 're-reads the stamp after the download: a newer version that finished installing meanwhile is not overwritten (also with a CRLF stamp)' {
+        foreach ($eol in '', '\r\n') {
+            $fx = New-Fx
+            try {
+                $d = $fx.Data -replace '\\', '/'
+                $snippet = "mkdir -p '$d/bin' '$d/versions/9.9.10'; printf NEWER > '$d/bin/clavity-ls.exe'; chmod +x '$d/bin/clavity-ls.exe'; printf '9.9.10$eol' > '$d/bin/.clavity-ls.version'; printf B > '$d/versions/9.9.10/clavity-ls.exe'; chmod +x '$d/versions/9.9.10/clavity-ls.exe'"
+                $res = Invoke-Fetch $fx 'ok' -Extra @{ FAKE_ON_DOWNLOAD = $snippet; CLAVITY_STABLE_ENTRY = 'copy' }
+                Get-Message $res | Should -Match 'fetched' -Because 'this version is still installed for its own sessions'
+                Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
+                (Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version')).TrimEnd() | Should -BeExactly '9.9.10' -Because "eol='$eol'"
+                Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe') | Should -BeExactly 'NEWER' -Because "eol='$eol'"
+            } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
     It 'serializes the stable entry and the stamp: a fresh lock means skip (and say nothing wrong), a stale lock is reclaimed, and the lock is always released' {
         $fx = New-Fx
@@ -949,6 +954,7 @@ exec /usr/bin/ln "$@"
             $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' })
             $msg | Should -Match 'fetched'
             $msg | Should -Not -Match 'could not'
+            $msg | Should -Not -Match 'launcher' -Because 'the entry does not exist yet (the lock holder is creating it), so a launcher complaint would be spurious'
             Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
             Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeFalse -Because 'the run holding the lock owns the entry and the stamp'
             Test-Path -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeFalse
@@ -973,15 +979,127 @@ exec /usr/bin/ln "$@"
         $fx = New-Fx
         try {
             $v = Join-Path $fx.Data 'versions'
-            $ages = [ordered]@{ '1.0.0' = 40; '1.0.1' = 30; '1.0.2' = 29; '1.0.3' = 28 }
+            # The alphabetical order is the OPPOSITE of the age order, so listing by name instead of by time would keep the wrong ones.
+            $ages = [ordered]@{ '1.0.3' = 40; '1.0.2' = 30; '1.0.1' = 29; '1.0.0' = 28 }
             foreach ($n in $ages.Keys) {
                 New-Item -ItemType Directory -Force -Path (Join-Path $v $n) | Out-Null
                 [IO.File]::WriteAllText((Join-Path $v "$n/clavity-ls.exe"), $n)
                 (Get-Item -LiteralPath (Join-Path $v $n)).LastWriteTime = (Get-Date).AddDays(-$ages[$n])
             }
+            [IO.File]::WriteAllText((Join-Path $v 'stray.txt'), 'a file, newer than every directory')   # must not take one of the three slots
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
-            foreach ($n in '1.0.0', '1.0.1') { Test-Path -LiteralPath (Join-Path $v $n) | Should -BeFalse -Because "$n is old and not among the three newest" }
-            foreach ($n in '1.0.2', '1.0.3', '9.9.9') { Test-Path -LiteralPath (Join-Path $v $n) | Should -BeTrue -Because "$n is among the three newest" }
+            foreach ($n in '1.0.3', '1.0.2') { Test-Path -LiteralPath (Join-Path $v $n) | Should -BeFalse -Because "$n is old and not among the three newest DIRECTORIES" }
+            foreach ($n in '1.0.1', '1.0.0', '9.9.9') { Test-Path -LiteralPath (Join-Path $v $n) | Should -BeTrue -Because "$n is among the three newest directories" }
+            Test-Path -LiteralPath (Join-Path $v 'stray.txt') | Should -BeTrue -Because 'the prune removes directories only'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # --- capstone round 2 (issue #156) ---
+    It 'does not let a stamp naming a newer version pin the stable entry when the entry itself is missing' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched'
+            $bin = Join-Path $fx.Data 'bin'
+            $d = Join-Path $fx.Data 'versions/9.9.10'; New-Item -ItemType Directory -Force -Path $d | Out-Null
+            [IO.File]::WriteAllText((Join-Path $d 'clavity-ls.exe'), 'NEWER-BIN'); Set-ShimExecutable -Path (Join-Path $d 'clavity-ls.exe')
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.10')
+            Remove-Item -LiteralPath (Join-Path $bin 'clavity-ls.exe') -Force
+            Invoke-Fetch $fx 'fail' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' } | Out-Null
+            Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeTrue -Because 'there is no entry to protect, so the run recreates it'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'sweeps a leftover whose name carries no epoch, or an octal-looking one, without aborting and without leaking the lock' {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            foreach ($n in 'clavity-ls.exe.old.abc', 'clavity-ls.exe.old.08.1', 'clavity-ls.exe.old.99999999999999999.1') { [IO.File]::WriteAllText((Join-Path $bin $n), 'x') }
+            $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' })
+            $msg | Should -Match 'fetched' -Because '08 must not be read as octal (an arithmetic error aborts the whole hook)'
+            foreach ($n in 'clavity-ls.exe.old.abc', 'clavity-ls.exe.old.08.1', 'clavity-ls.exe.old.99999999999999999.1') { Test-Path -LiteralPath (Join-Path $bin $n) | Should -BeFalse -Because "$n is not a name this code writes, or is long gone" }
+            Test-Path -LiteralPath (Join-Path $bin '.stable.lock') | Should -BeFalse
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'sweeps a stale staging file out of the version directory too' {
+        $fx = New-Fx
+        try {
+            Set-Installed $fx
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') -Force
+            $stale = Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.new.4242'; $fresh = Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.new.4243'
+            [IO.File]::WriteAllText($stale, 'x'); Set-OldAge $stale 3; [IO.File]::WriteAllText($fresh, 'y')
+            Invoke-Fetch $fx 'fail' | Out-Null
+            Test-Path -LiteralPath $stale | Should -BeFalse
+            Test-Path -LiteralPath $fresh | Should -BeTrue -Because 'it may be a concurrent run''s'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'lets only ONE contender reclaim a stale lock: while a reclaim is in progress the others skip and leave the lock alone' {
+        $fx = New-Fx
+        try {
+            Set-Installed $fx
+            $bin = Join-Path $fx.Data 'bin'
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+            foreach ($n in '.stable.lock', '.stable.lock.reclaim') { New-Item -ItemType Directory -Force -Path (Join-Path $bin $n) | Out-Null }
+            (Get-Item -Force -LiteralPath (Join-Path $bin '.stable.lock')).LastWriteTime = (Get-Date).AddMinutes(-10)   # stale, and another run is already reclaiming it
+            $res = Invoke-Fetch $fx 'fail'
+            $res.StdOut | Should -BeNullOrEmpty -Because 'a skip is silent, and says nothing about a launcher that may not exist yet'
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.8' -Because 'the run that is reclaiming owns the stamp'
+            Test-Path -LiteralPath (Join-Path $bin '.stable.lock') | Should -BeTrue
+            # A reclaimer that was itself killed leaves a stale reclaim marker; the next run clears it and the one after reclaims.
+            (Get-Item -Force -LiteralPath (Join-Path $bin '.stable.lock.reclaim')).LastWriteTime = (Get-Date).AddMinutes(-10)
+            Invoke-Fetch $fx 'fail' | Out-Null
+            Test-Path -LiteralPath (Join-Path $bin '.stable.lock.reclaim') | Should -BeFalse
+            Invoke-Fetch $fx 'fail' | Out-Null
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
+            Test-Path -LiteralPath (Join-Path $bin '.stable.lock') | Should -BeFalse
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'releases the lock when the hook is TERMinated while holding it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_KILL_PARENT = '1'; CLAVITY_STABLE_ENTRY = 'copy' } | Out-Null
+            Test-Path -LiteralPath (Join-Path $fx.Data 'bin/.stable.lock') | Should -BeFalse -Because 'the EXIT trap runs on TERM; only a SIGKILL needs the stale reclaim'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'prunes by a stamp that changed during the download, even when this run never read it under the lock' {
+        $fx = New-Fx
+        try {
+            $v = Join-Path $fx.Data 'versions'
+            $ages = [ordered]@{ '1.0.0' = 60; '1.0.1' = 50; '1.0.2' = 45; '1.0.3' = 40 }
+            foreach ($n in $ages.Keys) {
+                New-Item -ItemType Directory -Force -Path (Join-Path $v $n) | Out-Null
+                [IO.File]::WriteAllText((Join-Path $v "$n/clavity-ls.exe"), $n)
+                (Get-Item -LiteralPath (Join-Path $v $n)).LastWriteTime = (Get-Date).AddDays(-$ages[$n])
+            }
+            $d = $fx.Data -replace '\\', '/'
+            # Another run takes the lock AND moves the stamp to 1.0.0 while this one downloads: this run skips activation (lock held).
+            $snippet = "mkdir -p '$d/bin/.stable.lock'; printf 1.0.0 > '$d/bin/.clavity-ls.version'"
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_ON_DOWNLOAD = $snippet }) | Should -Match 'fetched'
+            Test-Path -LiteralPath (Join-Path $v '1.0.0') | Should -BeTrue -Because 'the stamp names it NOW'
+            Test-Path -LiteralPath (Join-Path $v '1.0.1') | Should -BeFalse
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'does not treat a directory at the stable name as an installed link' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path (Join-Path $bin 'clavity-ls.exe') | Out-Null
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'link' }) | Should -Match 'fetched'
+            (Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe') -PathType Leaf) | Should -BeTrue -Because 'a link moved INTO a directory would have been reported as success'
+            Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'BIN'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'prunes NOTHING when the listing of the versions directory fails (no list means no basis to choose what to keep)' {
+        $fx = New-Fx
+        try {
+            Add-Shim $fx 'ls' "#!/usr/bin/env bash`nexit 1`n"
+            $v = Join-Path $fx.Data 'versions'
+            foreach ($n in '1.0.0', '1.0.1', '1.0.2', '1.0.3') {
+                New-Item -ItemType Directory -Force -Path (Join-Path $v $n) | Out-Null
+                [IO.File]::WriteAllText((Join-Path $v "$n/clavity-ls.exe"), $n)
+                (Get-Item -LiteralPath (Join-Path $v $n)).LastWriteTime = (Get-Date).AddDays(-60)
+            }
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            foreach ($n in '1.0.0', '1.0.1', '1.0.2', '1.0.3') { Test-Path -LiteralPath (Join-Path $v $n) | Should -BeTrue -Because "${n}: an empty keep list must not turn into a delete-everything-old rule" }
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }

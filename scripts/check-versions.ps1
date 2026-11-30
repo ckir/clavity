@@ -95,7 +95,7 @@ function Read-Version([hashtable]$src) {
             $cmd = $null
             try { $cmd = [string]$obj.mcpServers.'clavity-ls'.command } catch { $cmd = $null }
             $m = [regex]::Match("$cmd", '^\$\{CLAUDE_PLUGIN_DATA\}/versions/(\d+\.\d+\.\d+)/clavity-ls\.exe$')
-            if (-not $m.Success) { Fail "mcpServers.clavity-ls.command in $($src.Path) must be `\${CLAUDE_PLUGIN_DATA}/versions/<x.y.z>/clavity-ls.exe (got: '$cmd')" }
+            if (-not $m.Success) { Fail "mcpServers.clavity-ls.command in $($src.Path) must be `${CLAUDE_PLUGIN_DATA}/versions/<x.y.z>/clavity-ls.exe (got: '$cmd')" }
             return $m.Groups[1].Value
         }
         'cargo' {
