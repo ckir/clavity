@@ -192,7 +192,7 @@ _sweep_stale() {
 # The stamp is replaced by a RENAME, never truncated in place (a concurrent reader would see an empty stamp), and a failure is
 # reported to the caller instead of ignored. Returns 0 ok, 1 failed.
 _stamp_write() {
-  printf '%s' "$VER" > "$STAMP.new.$$" 2>/dev/null && mv -f "$STAMP.new.$$" "$STAMP" 2>/dev/null && return 0
+  printf '%s' "$VER" 2>/dev/null > "$STAMP.new.$$" && mv -f "$STAMP.new.$$" "$STAMP" 2>/dev/null && return 0
   rm -f "$STAMP.new.$$" 2>/dev/null
   return 1
 }
