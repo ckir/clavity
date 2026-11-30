@@ -737,11 +737,24 @@ exec /usr/bin/find "$@"
         function Add-RmShim($Fx) {
             Add-Shim $Fx 'rm' @'
 #!/usr/bin/env bash
-case " $* " in *" -rf "*|*" -fr "*) [ -n "${FAKE_RM_LOG:-}" ] && [ -d "${FAKE_LOCK_PATH:-/nonexistent}" ] && echo "rm -rf while the lock exists: $*" >> "$FAKE_RM_LOG";; esac
+case " $* " in *" -rf "*|*" -fr "*)
+  if [ -n "${FAKE_RM_LOG:-}" ] && [[ "${!#}" != */.stable.lock ]]; then
+    [ -d "${FAKE_LOCK_PATH:-/nonexistent}" ] && echo "rm -rf while the lock exists: $*" >> "$FAKE_RM_LOG"
+    [ -d "${FAKE_RECLAIM_PATH:-/nonexistent}" ] && echo "rm -rf while the reclaim marker exists: $*" >> "$FAKE_RM_LOG"
+  fi;; esac
 /usr/bin/rm "$@"; rc=$?
 if [ -n "${FAKE_RM_RECREATE:-}" ] && [[ "${!#}" == */.stable.lock ]]; then /usr/bin/mkdir "${!#}"; fi
 if [ -n "${FAKE_RM_KILL_PARENT:-}" ] && [[ "${!#}" == */.stable.lock ]]; then kill -TERM "$PPID"; sleep 2; fi
 exit $rc
+'@
+        }
+        # mkdir: the FIRST attempt on a path ending FAKE_MKDIR_SUFFIX fails although nothing is there any more (the holder finished a moment
+        # after it made the attempt fail); every other call is the real mkdir.
+        function Add-MkdirShim($Fx) {
+            Add-Shim $Fx 'mkdir' @'
+#!/usr/bin/env bash
+if [ -n "${FAKE_MKDIR_FAIL_ONCE:-}" ] && [[ "${!#}" == *"${FAKE_MKDIR_SUFFIX:-@@}" ]] && [ ! -e "$FAKE_MKDIR_FAIL_ONCE" ]; then : > "$FAKE_MKDIR_FAIL_ONCE"; exit 1; fi
+exec /usr/bin/mkdir "$@"
 '@
         }
         function Add-LnShim($Fx) {
@@ -833,12 +846,16 @@ exec /usr/bin/ln "$@"
             foreach ($n in $files.Keys) { [IO.File]::WriteAllText((Join-Path $bin $n), $files[$n]); Set-OldAge (Join-Path $bin $n) (24 * 3) }
             foreach ($n in 'clavity-ls.exe.new.333', '.clavity-ls.version.new.555') { [IO.File]::WriteAllText((Join-Path $bin $n), 'x'); Set-OldAge (Join-Path $bin $n) 3 }
             foreach ($n in 'clavity-ls.exe.new.444') { [IO.File]::WriteAllText((Join-Path $bin $n), 'fresh') }
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe.new.666'), 'nine minutes'); (Get-Item -LiteralPath (Join-Path $bin 'clavity-ls.exe.new.666')).LastWriteTime = (Get-Date).AddMinutes(-9)
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe.new.777'), 'eleven minutes'); (Get-Item -LiteralPath (Join-Path $bin 'clavity-ls.exe.new.777')).LastWriteTime = (Get-Date).AddMinutes(-11)
             Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched'
             Test-Path -LiteralPath (Join-Path $bin "clavity-ls.exe.old.$($now - 3 * 3600).111") | Should -BeFalse -Because 'moved aside hours ago'
             Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe.old.222') | Should -BeFalse -Because 'no epoch in the name'
             Test-Path -LiteralPath (Join-Path $bin "clavity-ls.exe.old.$($now - 5).333") | Should -BeTrue -Because 'moved aside seconds ago: its rollback copy, whatever the old binary''s mtime says'
             foreach ($n in 'clavity-ls.exe.new.333', '.clavity-ls.version.new.555') { Test-Path -LiteralPath (Join-Path $bin $n) | Should -BeFalse -Because "$n is hours old" }
             Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe.new.444') | Should -BeTrue -Because 'it may belong to a concurrent run'
+            Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe.new.666') | Should -BeTrue -Because 'nine minutes is inside the 10-minute threshold'
+            Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe.new.777') | Should -BeFalse -Because 'eleven minutes is past it'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'leaves no .new or .old file in bin after an install that replaced a regular-file entry (link strategy)' -Tag 'LinuxOnly' -Skip:($IsWindows) {
@@ -931,6 +948,7 @@ exec /usr/bin/ln "$@"
             $msg | Should -Match 'UNVERIFIED'
             $msg | Should -Match '/mcp'
             $msg | Should -Match 'could not refresh'
+            $msg | Should -Not -Match 'launcher' -Because 'the entry does not exist, so the launcher step has nothing to say and must not run'
         } finally {
             & $script:Bash -c 'chmod -R u+w "$1"' _ ($fx.Root -replace '\\', '/')
             Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue
@@ -1036,9 +1054,12 @@ exec /usr/bin/ln "$@"
         try {
             $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
             foreach ($n in 'clavity-ls.exe.old.abc', 'clavity-ls.exe.old.08.1', 'clavity-ls.exe.old.99999999999999999.1') { [IO.File]::WriteAllText((Join-Path $bin $n), 'x') }
+            foreach ($n in 'clavity-ls.exe.old.zzz', 'clavity-ls.exe.old.99999999999999999.2') {   # the same two kinds of name, as DIRECTORIES (a moved-aside directory)
+                New-Item -ItemType Directory -Force -Path (Join-Path $bin $n) | Out-Null; [IO.File]::WriteAllText((Join-Path $bin "$n/inner"), 'x')
+            }
             $msg = Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' })
             $msg | Should -Match 'fetched' -Because '08 must not be read as octal (an arithmetic error aborts the whole hook)'
-            foreach ($n in 'clavity-ls.exe.old.abc', 'clavity-ls.exe.old.08.1', 'clavity-ls.exe.old.99999999999999999.1') { Test-Path -LiteralPath (Join-Path $bin $n) | Should -BeFalse -Because "$n is not a name this code writes, or is long gone" }
+            foreach ($n in 'clavity-ls.exe.old.abc', 'clavity-ls.exe.old.08.1', 'clavity-ls.exe.old.99999999999999999.1', 'clavity-ls.exe.old.zzz', 'clavity-ls.exe.old.99999999999999999.2') { Test-Path -LiteralPath (Join-Path $bin $n) | Should -BeFalse -Because "$n is not a name this code writes, or is long gone" }
             Test-Path -LiteralPath (Join-Path $bin '.stable.lock') | Should -BeFalse
             Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1173,6 +1194,7 @@ exec /usr/bin/ln "$@"
             Invoke-Fetch $fx 'fail' | Out-Null
             Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
             Test-Path -LiteralPath $lock | Should -BeFalse
+            Test-Path -LiteralPath "$lock.reclaim" | Should -BeFalse -Because 'the reclaim marker is released after a successful reclaim, or the next 3 minutes of runs skip behind it'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'reports an unwritable bin/ holding a STALE lock instead of skipping in silence for ever' -Tag 'LinuxOnly' -Skip:($IsWindows) {
@@ -1185,6 +1207,12 @@ exec /usr/bin/ln "$@"
             (Get-Item -Force -LiteralPath $lock).LastWriteTime = (Get-Date).AddMinutes(-10)
             & $script:Bash -c 'chmod a-w "$1"' _ ($bin -replace '\\', '/')
             if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: root ignores a read-only directory, so the reclaim cannot be made to fail'; return }
+            Get-Message (Invoke-Fetch $fx 'fail') | Should -Match 'could not refresh'
+            # ...and with a STALE reclaim marker as well: removing it fails too, which must be reported, not skipped in silence for ever
+            & $script:Bash -c 'chmod u+w "$1"' _ ($bin -replace '\\', '/')
+            New-Item -ItemType Directory -Force -Path "$lock.reclaim" | Out-Null
+            (Get-Item -Force -LiteralPath "$lock.reclaim").LastWriteTime = (Get-Date).AddMinutes(-10)
+            & $script:Bash -c 'chmod a-w "$1"' _ ($bin -replace '\\', '/')
             Get-Message (Invoke-Fetch $fx 'fail') | Should -Match 'could not refresh'
         } finally {
             & $script:Bash -c 'chmod -R u+w "$1"' _ ($fx.Root -replace '\\', '/')
@@ -1206,17 +1234,18 @@ exec /usr/bin/ln "$@"
             Test-Path -LiteralPath $stale | Should -BeFalse -Because 'a moved-aside DIRECTORY is swept like a moved-aside file'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    It 'releases the reclaim marker too when the hook is TERMinated in the middle of a reclaim' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+    It 'releases the reclaim marker BEFORE the download directory when the hook is TERMinated in the middle of a reclaim' -Tag 'LinuxOnly' -Skip:($IsWindows) {
         $fx = New-Fx
         try {
             Add-RmShim $fx
-            Set-Installed $fx
-            $bin = Join-Path $fx.Data 'bin'
-            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
-            New-Item -ItemType Directory -Force -Path (Join-Path $bin '.stable.lock') | Out-Null
-            (Get-Item -Force -LiteralPath (Join-Path $bin '.stable.lock')).LastWriteTime = (Get-Date).AddMinutes(-10)
-            Invoke-Fetch $fx 'fail' -Extra @{ FAKE_RM_KILL_PARENT = '1' } | Out-Null
-            Test-Path -LiteralPath (Join-Path $bin '.stable.lock.reclaim') | Should -BeFalse -Because 'otherwise every run for the next 3 minutes skips behind a marker whose owner is gone'
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            $lock = Join-Path $bin '.stable.lock'; New-Item -ItemType Directory -Force -Path $lock | Out-Null
+            (Get-Item -Force -LiteralPath $lock).LastWriteTime = (Get-Date).AddMinutes(-10)
+            $log = Join-Path $fx.Root 'rm.log'
+            # A fresh install, so the download directory exists while the reclaim runs and the ORDER of the cleanup is observable.
+            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_RM_KILL_PARENT = '1'; FAKE_RM_LOG = ($log -replace '\\', '/'); FAKE_RECLAIM_PATH = (("$lock.reclaim") -replace '\\', '/') } | Out-Null
+            Test-Path -LiteralPath "$lock.reclaim" | Should -BeFalse -Because 'otherwise every run for the next 3 minutes skips behind a marker whose owner is gone'
+            Test-Path -LiteralPath $log | Should -BeFalse -Because 'the reclaim marker is released before the download directory is deleted'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'takes the lock itself when the lock it judged stale has been released by the time it looks again' {
@@ -1244,6 +1273,35 @@ exec /usr/bin/ln "$@"
             New-Item -ItemType Directory -Force -Path (Join-Path $bin 'clavity-ls.exe') | Out-Null
             Invoke-Fetch $fx 'fail' | Out-Null
             (Test-Path -LiteralPath (Join-Path $bin 'clavity-ls.exe') -PathType Leaf) | Should -BeTrue -Because 'a directory is not an entry to protect'
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9' -Because 'with no entry to protect the run activates itself'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'takes the lock when its first mkdir failed only because the holder had just finished' {
+        $fx = New-Fx
+        try {
+            Add-MkdirShim $fx
+            Set-Installed $fx
+            $bin = Join-Path $fx.Data 'bin'
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+            $res = Invoke-Fetch $fx 'fail' -Extra @{ FAKE_MKDIR_FAIL_ONCE = ((Join-Path $fx.Root 'failed') -replace '\\', '/'); FAKE_MKDIR_SUFFIX = '/.stable.lock' }
+            $res.StdOut | Should -BeNullOrEmpty -Because 'nothing is wrong: the second attempt succeeds, and a warning would be false'
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
+            Test-Path -LiteralPath (Join-Path $bin '.stable.lock') | Should -BeFalse
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'takes the reclaim marker when its first mkdir failed only because the other reclaimer had just finished' {
+        $fx = New-Fx
+        try {
+            Add-MkdirShim $fx
+            Set-Installed $fx
+            $bin = Join-Path $fx.Data 'bin'
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+            $lock = Join-Path $bin '.stable.lock'; New-Item -ItemType Directory -Force -Path $lock | Out-Null
+            (Get-Item -Force -LiteralPath $lock).LastWriteTime = (Get-Date).AddMinutes(-10)
+            $res = Invoke-Fetch $fx 'fail' -Extra @{ FAKE_MKDIR_FAIL_ONCE = ((Join-Path $fx.Root 'failed') -replace '\\', '/'); FAKE_MKDIR_SUFFIX = '/.stable.lock.reclaim' }
+            $res.StdOut | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.9'
+            Test-Path -LiteralPath "$lock.reclaim" | Should -BeFalse
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }

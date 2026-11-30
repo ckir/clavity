@@ -256,22 +256,31 @@ _activate() {
   local _lk="$BIN_DIR/.stable.lock" _rc=0 _got
   [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
   if ! mkdir "$_lk" 2>/dev/null; then
-    [ -d "$_lk" ] || return 1     # it cannot even be created (a read-only bin/): that is not "held", and the entry cannot be refreshed either
-    [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 4
-    if ! mkdir "$_lk.reclaim" 2>/dev/null; then
-      [ -d "$_lk.reclaim" ] || return 1     # same as above: it cannot be created at all (a read-only bin/), which is not "held"
-      [ -n "$(find "$_lk.reclaim" -maxdepth 0 -mmin +3 2>/dev/null)" ] && rmdir "$_lk.reclaim" 2>/dev/null   # a reclaimer that was itself killed
-      return 4
+    if [ ! -d "$_lk" ]; then
+      # The attempt failed and nothing is there: its holder finished a moment after (one more try takes it), or it cannot be created at
+      # all (a read-only bin/: the second attempt fails too, and that is not "held" - the entry cannot be refreshed either).
+      mkdir "$_lk" 2>/dev/null || { [ -d "$_lk" ] && return 4; return 1; }
+    else
+      [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 4
+      if ! mkdir "$_lk.reclaim" 2>/dev/null; then
+        if [ -d "$_lk.reclaim" ]; then
+          [ -n "$(find "$_lk.reclaim" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 4    # a live reclaim: it owns this
+          rm -rf "$_lk.reclaim" 2>/dev/null                                              # a reclaimer that was itself killed
+          [ -d "$_lk.reclaim" ] && return 1                                              # ...and it cannot be removed (a read-only bin/)
+          return 4
+        fi
+        mkdir "$_lk.reclaim" 2>/dev/null || { [ -d "$_lk.reclaim" ] && return 4; return 1; }   # same two readings as for the lock
+      fi
+      _reclaim_held="$_lk.reclaim"
+      # Look AGAIN, inside the mutex: another contender may have reclaimed the lock - and now hold it LIVE - between this run's first look
+      # and its win of the mutex. Remove only a lock that is still stale (rm -rf: a lock with something inside it is garbage, not held).
+      if [ ! -d "$_lk" ]; then mkdir "$_lk" 2>/dev/null; _got=$?
+      elif [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ]; then rm -rf "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null; _got=$?
+      else _got=1
+      fi
+      rmdir "$_lk.reclaim" 2>/dev/null; _reclaim_held=''
+      [ "$_got" -eq 0 ] || return 4
     fi
-    _reclaim_held="$_lk.reclaim"
-    # Look AGAIN, inside the mutex: another contender may have reclaimed the lock - and now hold it LIVE - between this run's first look
-    # and its win of the mutex. Remove only a lock that is still stale (rm -rf: a lock with something inside it is garbage, not held).
-    if [ ! -d "$_lk" ]; then mkdir "$_lk" 2>/dev/null; _got=$?
-    elif [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ]; then rm -rf "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null; _got=$?
-    else _got=1
-    fi
-    rmdir "$_lk.reclaim" 2>/dev/null; _reclaim_held=''
-    [ "$_got" -eq 0 ] || return 4
   fi
   _lock_held=$_lk
   _st_now=''; IFS= read -r _st_now 2>/dev/null < "$STAMP"; _st_now=${_st_now%$'\r'}
@@ -426,6 +435,7 @@ ${_d##*/}/
 fi
 msg_ok="[clavity-ls] fetched $ASSET -> $VERBIN. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 msg_unverified="[clavity-ls] fetched $ASSET -> $VERBIN, installed UNVERIFIED: the release publishes no .sha256 asset to check it against. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
-[ "$_arc" -eq 4 ] || { _launcher_collect=1; _launcher; _launcher_collect=; }   # rc 4: another run owns the entry, which may not exist yet
+# The launcher step is for an entry that exists: not when another run owns it and it may not exist yet (rc 4), and not when it could not be made (rc 1).
+[ "$_arc" -eq 4 ] || [ "$_arc" -eq 1 ] || { _launcher_collect=1; _launcher; _launcher_collect=; }
 if [ "$_unverified" -eq 1 ]; then _say "$msg_unverified${_lnote:+ $_lnote}${_fail_note:+ $_fail_note}"; else _say "$msg_ok${_lnote:+ $_lnote}${_fail_note:+ $_fail_note}"; fi
 exit 0
