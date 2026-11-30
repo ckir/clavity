@@ -256,8 +256,9 @@ public class McpTools
         {
             events.Record(tool, "start");
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            void End(string outcome) => events.Record(
-                tool, "end", durMs: (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome: outcome);
+            void End(string outcome, string? detail = null) => events.Record(
+                tool, "end", durMs: (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome: outcome,
+                detail: detail);
             try
             {
                 var result = await action();
@@ -334,8 +335,15 @@ public class McpTools
                 // AgyChannelDownTests.A_grpc_cancelled_status_is_not_reported_as_channel_down requires it to propagate - a
                 // bare `is not OperationCanceledException` filter would turn it into a typed "error" (found by the
                 // 2026-10-08 dry run).
-                End("error");
-                return FaultJson(events, new { status = "error", exception = ex.GetType().Name, message = ex.Message });
+                // Issue #156: type + message alone left a FileNotFoundException with an empty message undiagnosable. The
+                // existing members are unchanged and keep their order; fileName and detail are APPENDED after them. The
+                // event log gets the MESSAGE-FREE detail (its schema must not carry free text a prompt could ride in).
+                End("error", FaultDetail.Describe(ex, includeMessages: false));
+                var extra = new List<KeyValuePair<string, string>>();
+                if (FaultDetail.FileNameOf(ex) is { } fileName) extra.Add(new("fileName", fileName));
+                extra.Add(new("detail", FaultDetail.Describe(ex)));
+                return FaultJson(events, new { status = "error", exception = ex.GetType().Name, message = ex.Message },
+                    trailing: extra);
             }
         }
         finally
@@ -348,7 +356,8 @@ public class McpTools
     /// <c>recentEvents</c> (the ring, unless <paramref name="includeRing"/> is false), <c>logPath</c> when the event log has a
     /// live file OR <c>logNote</c> when it has none, and <c>callId</c> when a call is in flight. Call it AFTER the call's end
     /// event is recorded, so a sink that just failed on that write is not advertised.</summary>
-    internal static string FaultJson(LsEventLog events, object body, bool includeRing = true)
+    internal static string FaultJson(LsEventLog events, object body, bool includeRing = true,
+        IReadOnlyList<KeyValuePair<string, string>>? trailing = null)
     {
         var node = JsonSerializer.SerializeToNode(body)!.AsObject();
         if (includeRing)
@@ -361,6 +370,7 @@ public class McpTools
         if (path is not null) node["logPath"] = path;
         else node["logNote"] = LsEventLog.MemoryOnlyNote;
         if (events.CurrentCallId is { } id) node["callId"] = id;
+        if (trailing is not null) foreach (var (key, value) in trailing) node[key] = value;
         return JsonSerializer.Serialize(node);
     }
 

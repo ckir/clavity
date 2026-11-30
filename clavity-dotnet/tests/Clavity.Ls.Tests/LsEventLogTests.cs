@@ -25,6 +25,19 @@ public sealed class LsEventLogTests : IDisposable
     private static readonly DateTimeOffset T0 = new(2026, 11, 6, 12, 30, 45, 123, TimeSpan.Zero);
 
     [Fact]
+    public void A_detail_is_the_last_field_and_a_line_without_one_is_unchanged()
+    {
+        var log = new LsEventLog(clock: () => T0);
+        log.Record("agy_status", "end", durMs: 3, outcome: "error", detail: "FileNotFoundException: x [file: Foo.dll]");
+        log.Record("agy_status", "end", durMs: 3, outcome: "error");
+        var lines = log.Snapshot();
+        Assert.Equal(
+            "{\"ts\":\"2026-11-06T12:30:45.123Z\",\"tool\":\"agy_status\",\"phase\":\"end\",\"dur_ms\":3,"
+            + "\"outcome\":\"error\",\"detail\":\"FileNotFoundException: x [file: Foo.dll]\"}", lines[0]);
+        Assert.DoesNotContain("detail", lines[1]);
+    }
+
+    [Fact]
     public void A_line_is_one_json_object_with_exactly_the_declared_fields_and_no_nulls()
     {
         var log = new LsEventLog(clock: () => T0);
@@ -315,7 +328,10 @@ public sealed class LsEventLogTests : IDisposable
     {
         // The schema IS the privacy guarantee: a prompt, a reply, an endpoint file or a CSRF token has no field to ride in.
         var members = typeof(LsEvent).GetProperties().Select(p => p.Name).OrderBy(n => n).ToArray();
-        Assert.Equal(new[] { "Call", "DurMs", "EndpointSrc", "Model", "ModelSrc", "Outcome", "Phase", "Tool", "Ts" }, members);
+        // Detail (issue #156) is the one free-text member. It is safe only because its sole writer records the MESSAGE-FREE
+        // form of an exception (type chain, file name, frames); McpToolsRunAsyncTests pins that a secret in the message
+        // never reaches the log line.
+        Assert.Equal(new[] { "Call", "Detail", "DurMs", "EndpointSrc", "Model", "ModelSrc", "Outcome", "Phase", "Tool", "Ts" }, members);
     }
 
     private static string? CallOf(string line)

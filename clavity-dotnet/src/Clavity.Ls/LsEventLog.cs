@@ -23,7 +23,8 @@ public sealed record LsEvent(
     [property: JsonPropertyName("model_src")] string? ModelSrc = null,
     [property: JsonPropertyName("endpoint_src")] string? EndpointSrc = null,
     [property: JsonPropertyName("outcome")] string? Outcome = null,
-    [property: JsonPropertyName("call")] string? Call = null);
+    [property: JsonPropertyName("call")] string? Call = null,
+    [property: JsonPropertyName("detail")] string? Detail = null);
 
 /// <summary>
 /// What the server DID and WHEN, kept so a misbehaving ask can be reconstructed afterwards. Three sinks, one line each:
@@ -152,14 +153,14 @@ public sealed class LsEventLog : IDisposable
 
     public void Record(
         string? tool, string phase, long? durMs = null, int? model = null, string? modelSrc = null,
-        string? endpointSrc = null, string? outcome = null)
+        string? endpointSrc = null, string? outcome = null, string? detail = null)
     {
         string line;
         try
         {
             line = Format(new LsEvent(
                 _clock().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"),
-                tool, phase, durMs, model, modelSrc, endpointSrc, outcome, CurrentCallId));
+                tool, phase, durMs, model, modelSrc, endpointSrc, outcome, CurrentCallId, detail));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
