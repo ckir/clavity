@@ -118,7 +118,7 @@ esac
 _st=''
 IFS= read -r _st 2>/dev/null < "$STAMP"
 _st=${_st%$'\r'}    # a stamp edited on Windows (Notepad, Set-Content) ends in CR LF; read strips only the LF
-if [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
+if [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
 
 # Point the stable entry (TARGET) at the installed versioned binary WITHOUT overwriting a file a running process may be using.
 #   link (Unix; default where the platform makes real symlinks): a relative symlink, staged under a temporary name and RENAMED over
@@ -167,7 +167,7 @@ _ver_gt() {
 # this older plugin run leave the stable entry and the stamp alone. A stamp naming a version that is not installed (a phantom, a
 # hand edit, a pruned directory) must not pin the entry forever.
 _newer_active() {
-  _ver_gt "$1" "$VER" && [ -x "$TARGET" ] && [ -x "$DATA/versions/$1/clavity-ls.exe" ]
+  _ver_gt "$1" "$VER" && [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$DATA/versions/$1/clavity-ls.exe" ]
 }
 
 # Remove leftovers of EARLIER, dead runs. A leftover nobody can still be using is more than 10 minutes old (this hook's own timeout
@@ -181,10 +181,10 @@ _sweep_stale() {
   for f in "$TARGET".old.*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     e=${f##*.old.}; e=${e%%.*}
-    case "$e" in ''|*[!0-9]*) rm -f "$f" 2>/dev/null; continue ;; esac     # not a name this code writes
-    [ "${#e}" -le 12 ] || { rm -f "$f" 2>/dev/null; continue; }              # nor is this (and 10# below stops 08 being read as octal)
+    case "$e" in ''|*[!0-9]*) rm -rf "$f" 2>/dev/null; continue ;; esac     # not a name this code writes
+    [ "${#e}" -le 12 ] || { rm -rf "$f" 2>/dev/null; continue; }             # nor is this (and 10# below stops 08 being read as octal)
     case "$_E" in ''|*[!0-9]*) continue ;; esac                              # no clock: cannot judge an age, leave it
-    [ $((_E - 10#$e)) -gt 600 ] && rm -f "$f" 2>/dev/null
+    [ $((_E - 10#$e)) -gt 600 ] && rm -rf "$f" 2>/dev/null                   # rm -rf: a directory that sat at the stable name is moved aside whole
   done
   find "$BIN_DIR" -maxdepth 1 \( -name 'clavity-ls.exe.new.*' -o -name '.clavity-ls.version.new.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   find "$VERDIR" -maxdepth 1 -name '.clavity-ls.new.*' -mmin +10 -exec rm -f {} + 2>/dev/null
@@ -218,6 +218,9 @@ _stable_entry() {
   local _l="$TARGET.new.$$"
   [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
   _sweep_stale
+  # A DIRECTORY at the stable name (or a symlink to one) would swallow the staged link (mv moves a source INTO a directory
+  # destination) and still look executable: move it aside, whole, by the same epoch-named rule as a replaced file.
+  if [ -d "$TARGET" ]; then _epoch; mv -f "$TARGET" "$TARGET.old.$_E.$$" 2>/dev/null; fi
   if [ "$_stable_mode" = link ]; then
     rm -f "$_l" 2>/dev/null     # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
     if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
@@ -228,10 +231,15 @@ _stable_entry() {
 
 # Cleanup on EVERY way out, including a signal (bash runs an EXIT trap on TERM/INT/HUP): the download directory, and the lock below.
 # A SIGKILL cannot be trapped; that is what the stale-lock reclaim is for.
-_tmp=''; _lock_held=''
+# The variables are cleared BEFORE each action and the locks go first: a second signal can interrupt this at any point, and the
+# slow delete of a download must never stand between a run and releasing the lock the next run is waiting on.
+_tmp=''; _lock_held=''; _reclaim_held=''
 _cleanup() {
-  [ -n "$_tmp" ] && rm -rf "$_tmp"
-  [ -n "$_lock_held" ] && rmdir "$_lock_held" 2>/dev/null
+  local _l=$_lock_held _r=$_reclaim_held _t=$_tmp
+  _lock_held=''; _reclaim_held=''; _tmp=''
+  [ -n "$_l" ] && rmdir "$_l" 2>/dev/null
+  [ -n "$_r" ] && rmdir "$_r" 2>/dev/null
+  [ -n "$_t" ] && rm -rf "$_t"
   return 0
 }
 trap _cleanup EXIT
@@ -251,11 +259,18 @@ _activate() {
     [ -d "$_lk" ] || return 1     # it cannot even be created (a read-only bin/): that is not "held", and the entry cannot be refreshed either
     [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ] || return 4
     if ! mkdir "$_lk.reclaim" 2>/dev/null; then
+      [ -d "$_lk.reclaim" ] || return 1     # same as above: it cannot be created at all (a read-only bin/), which is not "held"
       [ -n "$(find "$_lk.reclaim" -maxdepth 0 -mmin +3 2>/dev/null)" ] && rmdir "$_lk.reclaim" 2>/dev/null   # a reclaimer that was itself killed
       return 4
     fi
-    rmdir "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null; _got=$?
-    rmdir "$_lk.reclaim" 2>/dev/null
+    _reclaim_held="$_lk.reclaim"
+    # Look AGAIN, inside the mutex: another contender may have reclaimed the lock - and now hold it LIVE - between this run's first look
+    # and its win of the mutex. Remove only a lock that is still stale (rm -rf: a lock with something inside it is garbage, not held).
+    if [ ! -d "$_lk" ]; then mkdir "$_lk" 2>/dev/null; _got=$?
+    elif [ -n "$(find "$_lk" -maxdepth 0 -mmin +3 2>/dev/null)" ]; then rm -rf "$_lk" 2>/dev/null; mkdir "$_lk" 2>/dev/null; _got=$?
+    else _got=1
+    fi
+    rmdir "$_lk.reclaim" 2>/dev/null; _reclaim_held=''
     [ "$_got" -eq 0 ] || return 4
   fi
   _lock_held=$_lk
