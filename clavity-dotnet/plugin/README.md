@@ -61,7 +61,12 @@ finer-grained mode is under consideration.
 ## Install / registration
 
 The plugin fetches the platform-matched `clavity-ls` binary on first session start into
-`${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe`. Golden-header injection +
+`${CLAUDE_PLUGIN_DATA}/versions/<version>/clavity-ls.exe`. Each version has its own directory that is never rewritten once
+installed, because a running single-file `clavity-ls` re-opens its own exe by path and fails (`FileNotFoundException`) if that file
+is replaced under it (issue #156); versions older than a week are pruned, keeping the current and previous one. The stable
+`${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe` is only an entry point to the current version (a symlink on Linux/macOS, a copy on
+Windows) for a terminal and the PATH launcher; on Windows a `clavity-ls` started from that name before an upgrade can fail once
+it next loads an assembly, so restart it after upgrading. Golden-header injection +
 the permanent-learning loop are the optional **agy-autotrain** add-on; this core plugin works without it.
 
 > **superpowers prerequisite (auto-fire only).** The agy disciplines (agy-first / agy-capstone) AUTO-FIRE via
@@ -88,7 +93,7 @@ See [`clavity-dotnet/README.md`](../README.md) for the Quick Start. Upgrading fr
 {
   "mcpServers": {
     "clavity-ls": {
-      "command": "${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe",
+      "command": "${CLAUDE_PLUGIN_DATA}/versions/<version>/clavity-ls.exe",
       "args": ["--mcp"],
       "env": {
         "CLAVITY_AGY_IDLE_MAX_SECONDS": "1800",

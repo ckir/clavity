@@ -63,6 +63,18 @@ function Set-JsonVersion([string]$relPath) {
     Write-Host "  json $relPath -> $Version"
 }
 
+function Set-McpJsonVersion([string]$relPath) {
+    # Issue #156: the plugin's MCP server runs from an immutable per-version directory, so .mcp.json names the version in its
+    # command (${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe). RAW replace of that one path segment, byte-preserving.
+    $p = Join-Path $RepoRoot $relPath
+    $c = Get-Content -Raw $p
+    $rx = [regex]'(/versions/)\d+\.\d+\.\d+(/clavity-ls\.exe)'
+    if (-not $rx.IsMatch($c)) { Die "no '/versions/<x.y.z>/clavity-ls.exe' command in $relPath" }
+    $new = $rx.Replace($c, "`${1}$Version`${2}", 1)
+    if ($new -ne $c) { Set-Content -LiteralPath $p -Value $new -NoNewline }
+    Write-Host "  mcp  $relPath -> $Version"
+}
+
 function Set-PyprojectVersion([string]$relPath) {
     $p = Join-Path $RepoRoot $relPath
     # RAW first-match replace preserves EOL (see Set-JsonVersion). [project] is the first table and its
@@ -103,6 +115,7 @@ switch ($Member) {
         # Inno-retired (2026-09-14): version truth is plugin.json only (no .iss).
         Set-JsonVersion 'clavity-dotnet/plugin/plugin.json'
         Set-JsonVersion 'clavity-dotnet/plugin/.claude-plugin/plugin.json'
+        Set-McpJsonVersion 'clavity-dotnet/plugin/.mcp.json'
     }
     'classic' {
         Invoke-CargoSetVersion 'clavity-classic'

@@ -118,6 +118,11 @@ esac
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
         [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'BIN'); [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.9')
         Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+        # Issue #156: the plugin's MCP server runs from the immutable versioned copy, so "installed" includes it.
+        $ver = Join-Path $Fx.Data 'versions/9.9.9'
+        New-Item -ItemType Directory -Force -Path $ver | Out-Null
+        [IO.File]::WriteAllText((Join-Path $ver 'clavity-ls.exe'), 'BIN')
+        Set-ShimExecutable -Path (Join-Path $ver 'clavity-ls.exe')
     }
     function Test-LauncherLink($Fx) {
         # A symlink, AND the same file as the fixture binary ([ -ef ] follows the link and compares inodes).
@@ -274,9 +279,10 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
         $fx = New-Fx
         try {
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
-            Remove-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe'), (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') -Force
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match ([regex]::Escape("fetched $($script:Asset)"))
             Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe') | Should -BeExactly 'BIN'
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -369,6 +375,9 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
             $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
             [IO.File]::WriteAllText($stamp, '9.9.8')
+            # Issue #156: a stamp for another version is an UPGRADE only when this version's own directory is not installed yet
+            # (with it installed the hook resumes without a download: see the resume row in the #156 block).
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'versions') -Recurse -Force
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched' -Because 'a stamp for another version means a plugin upgrade: re-fetch'
             [IO.File]::WriteAllText($stamp, "9.9.9`n")
             (Invoke-Fetch $fx 'fail').StdOut | Should -BeNullOrEmpty -Because 'a hand-edited stamp ending in a newline is still the right version'
@@ -532,6 +541,95 @@ Describe 'fetch-clavity-ls.sh bounds the network and refuses what it cannot veri
             $msg = Get-Message (Invoke-Fetch $fx 'nosum')
             $msg | Should -Match 'UNVERIFIED'
             Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe') | Should -BeExactly 'BIN'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Issue #156. A single-file clavity-ls re-opens ITS OWN EXE BY PATH every time it lazily loads an assembly (dotnet/runtime
+# v10.0.0 src/coreclr/vm/peimage.cpp:763-797), so replacing the file a running process started from - in place, with rename-aside,
+# or with cp -f - breaks that process (measured: FileNotFoundException). The hook therefore installs each version into its OWN
+# directory and never touches an installed one; the stable bin/clavity-ls.exe is only an entry point that points at the current one.
+Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156)' {
+    It 'installs into its own versions directory and points the stable bin entry at it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match ([regex]::Escape('versions/9.9.9/clavity-ls.exe'))
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN'
+            $stable = Join-Path $fx.Data 'bin/clavity-ls.exe'
+            (Get-Item -LiteralPath $stable).LinkType | Should -BeExactly 'SymbolicLink'
+            (Get-Item -LiteralPath $stable).LinkTarget | Should -BeExactly '../versions/9.9.9/clavity-ls.exe'
+            Get-Content -Raw -LiteralPath $stable | Should -BeExactly 'BIN'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'leaves a previously installed version byte-for-byte and inode-for-inode untouched when a new one arrives' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            # A previous plugin version left its binary in its own directory, with the stamp naming it.
+            $old = Join-Path $fx.Data 'versions/9.9.8'
+            New-Item -ItemType Directory -Force -Path $old, (Join-Path $fx.Data 'bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $old 'clavity-ls.exe'), 'OLD-BUILD'); Set-ShimExecutable -Path (Join-Path $old 'clavity-ls.exe')
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'bin/.clavity-ls.version'), '9.9.8')
+            & $script:Bash -c 'ln -s ../versions/9.9.8/clavity-ls.exe "$1"' _ ((Join-Path $fx.Data 'bin/clavity-ls.exe') -replace '\\', '/')
+            $before = & $script:Bash -c 'stat -c "%i %s" "$1"' _ (($old -replace '\\', '/') + '/clavity-ls.exe')
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            Get-Content -Raw -LiteralPath (Join-Path $old 'clavity-ls.exe') | Should -BeExactly 'OLD-BUILD'
+            (& $script:Bash -c 'stat -c "%i %s" "$1"' _ (($old -replace '\\', '/') + '/clavity-ls.exe')) | Should -BeExactly $before
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
+            (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkTarget | Should -BeExactly '../versions/9.9.9/clavity-ls.exe'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'leaves no staging file behind after a successful install' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'with the Windows strategy (a real copy, not a link) still places a complete stable entry and moves the old one aside' {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'
+            New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'FLAT-OLD'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+            $res = Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }
+            Get-Message $res | Should -Match 'fetched'
+            (Get-Item -LiteralPath (Join-Path $bin 'clavity-ls.exe')).LinkType | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'BIN'
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
+            # The previous flat file was RENAMED, never overwritten in place: whatever still runs from it keeps a file.
+            $aside = @(Get-ChildItem -LiteralPath $bin -Filter 'clavity-ls.exe.old.*' -Force)
+            $aside.Count | Should -Be 1
+            Get-Content -Raw -LiteralPath $aside[0].FullName | Should -BeExactly 'FLAT-OLD'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'resumes from an installed versioned binary WITHOUT touching the network when only the stamp or stable entry is stale' {
+        $fx = New-Fx
+        try {
+            Set-Installed $fx
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') -Force
+            $log = Join-Path $fx.Root 'curl.log'
+            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_LOG = ($log -replace '\\', '/') } | Out-Null
+            Test-Path -LiteralPath $log | Should -BeFalse -Because 'an installed versioned binary needs no download'
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'prunes version directories older than a week but keeps the current and the previous one' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            $v = Join-Path $fx.Data 'versions'
+            foreach ($n in '1.0.0', '9.9.8', '9.9.7') {
+                New-Item -ItemType Directory -Force -Path (Join-Path $v $n) | Out-Null
+                [IO.File]::WriteAllText((Join-Path $v "$n/clavity-ls.exe"), $n)
+            }
+            New-Item -ItemType Directory -Force -Path (Join-Path $fx.Data 'bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'bin/.clavity-ls.version'), '9.9.8')   # the previous version
+            & $script:Bash -c 'touch -d "30 days ago" "$1/1.0.0" "$1/9.9.8"' _ ($v -replace '\\', '/')   # both old; 9.9.7 is fresh
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            Test-Path -LiteralPath (Join-Path $v '1.0.0') | Should -BeFalse -Because 'old and neither current nor previous'
+            Test-Path -LiteralPath (Join-Path $v '9.9.8') | Should -BeTrue -Because 'the previous version is kept however old'
+            Test-Path -LiteralPath (Join-Path $v '9.9.7') | Should -BeTrue -Because 'it is recent'
+            Test-Path -LiteralPath (Join-Path $v '9.9.9/clavity-ls.exe') | Should -BeTrue
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }

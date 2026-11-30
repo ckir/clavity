@@ -8,9 +8,11 @@
 # clavity-ls fetch-on-first-run (plugin-shipped). SessionStart(startup|resume|clear|compact).
 #
 # Downloads the platform-matched clavity-ls binary from the GitHub release into
-# ${CLAUDE_PLUGIN_DATA}/bin so the plugin's .mcp.json MCP server can launch it. The MCP command is a
-# single fixed string, ${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe, on ALL platforms - the .exe suffix is
-# cosmetic on a Linux ELF / macOS Mach-O and required on Windows, so one command works everywhere.
+# ${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe so the plugin's .mcp.json MCP server can launch it. The MCP command is one
+# string per plugin version, ${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe (stamped at release by bump-version.ps1), on
+# ALL platforms - the .exe suffix is cosmetic on a Linux ELF / macOS Mach-O and required on Windows. A version's directory is
+# never rewritten once installed (issue #156, see TARGET below); ${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe stays as the stable
+# entry point for a person's terminal and the PATH launcher.
 #
 # This REPLACES the retired Inno installer's PATH-placement of clavity-ls. ${CLAUDE_PLUGIN_DATA} is a
 # per-plugin persistent dir (survives plugin updates; cleared only on uninstall), so the download is
@@ -25,8 +27,14 @@ DATA="${CLAUDE_PLUGIN_DATA:-}"
 ROOT="${CLAUDE_PLUGIN_ROOT:-}"
 [ -n "$DATA" ] || exit 0                     # not a plugin context -> nothing to do
 BIN_DIR="$DATA/bin"
-TARGET="$BIN_DIR/clavity-ls.exe"             # universal fixed name (see header)
+TARGET="$BIN_DIR/clavity-ls.exe"             # the STABLE entry point (terminal / PATH launcher); see below
 STAMP="$BIN_DIR/.clavity-ls.version"
+# Issue #156. A single-file clavity-ls re-opens ITS OWN EXE BY PATH each time it lazily loads an assembly (dotnet/runtime
+# v10.0.0 src/coreclr/vm/peimage.cpp:763-797), so replacing the file a running process started from - in place, by
+# rename-aside, or by cp -f - breaks that process with a FileNotFoundException (measured; a symlink repoint does not).
+# So every version lives in its OWN directory and an installed one is never touched again. The plugin's MCP server runs from
+# VERBIN (its .mcp.json names the version, stamped at release); TARGET is only an entry point that leads to the current one.
+# VER is only known after the manifest is read below, so VERDIR/VERBIN are set there.
 
 # A SessionStart hook's STDERR is not shown to the user at startup (ROADMAP section 61: a fresh install whose fetch
 # failed surfaced later as a bare ENOENT from /mcp). So every outcome the user must act on is ALSO printed on
@@ -51,7 +59,7 @@ _say() {
 # gate (scripts/check-injected-context.ps1, Get-HookMessages) extracts to hold every hook message to its payload
 # budget and tag rules. A message passed straight to _say is invisible to it.
 _note() {
-  msg="[clavity-ls] $1 - install clavity-ls manually and place it at $TARGET"
+  msg="[clavity-ls] $1 - install clavity-ls manually and place it at ${VERBIN:-$TARGET}"   # the MCP server runs from VERBIN (issue #156)
   _say "$msg"
 }
 
@@ -83,6 +91,8 @@ if [ -f "$ROOT/plugin.json" ]; then
   done 2>/dev/null < "$ROOT/plugin.json"
 fi
 [ -n "$VER" ] || { _note "could not read plugin version"; exit 0; }
+VERDIR="$DATA/versions/$VER"
+VERBIN="$VERDIR/clavity-ls.exe"
 
 # Platform -> .NET RID. Branch 21: $OSTYPE/$HOSTTYPE are bash builtins set at startup, so every platform bash actually
 # names costs ZERO processes (it was two uname calls on every session start); the *) arm keeps the original uname probe
@@ -104,9 +114,51 @@ esac
 # Idempotent: correct binary already present for this exact version.
 # Branch 21: the stamp is read with the `read` builtin (it is written without a newline, so read returns non-zero but still
 # fills _st; a missing stamp leaves it empty, which is what the old `cat 2>/dev/null` gave). 2>/dev/null precedes the <.
+# Issue #156: "installed" now also needs the versioned binary the MCP server runs from. [ -x ] is a builtin: still 0 spawns.
 _st=''
 IFS= read -r _st 2>/dev/null < "$STAMP"
-if [ -x "$TARGET" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
+if [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
+
+# Point the stable entry (TARGET) at the installed versioned binary WITHOUT overwriting a file a running process may be using.
+#   link (Unix; default where the platform makes real symlinks): a relative symlink. A process started through any name for it
+#     resolves to the versioned path, so repointing the link never reaches it (measured on .NET 10.0.115).
+#   copy (Windows / Git Bash, where `ln -s` makes a COPY; or when a link cannot be made): copy to a staging name in the SAME
+#     directory (so the rename below is atomic), move the old entry ASIDE to TARGET.old.<pid> (Windows allows renaming a
+#     running exe, never deleting or overwriting it), then move the staged copy into place. A failure restores the old entry.
+#     Anything running from the moved-aside file keeps working only until it next loads an assembly - the unavoidable cost of a
+#     stable NAME - so the MCP server never uses this name. TARGET.old.* from EARLIER runs are removed best-effort first (a running one stays).
+# CLAVITY_STABLE_ENTRY=link|copy forces a strategy (the tests exercise the Windows one on Linux). Returns 0 ok, 1 failed.
+_stable_mode=${CLAVITY_STABLE_ENTRY:-}
+if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
+_stable_copy() {
+  local _new="$TARGET.new.$$" _old="$TARGET.old.$$"
+  rm -f "$TARGET".old.* "$TARGET".new.* 2>/dev/null   # leftovers of EARLIER runs only (a running one stays); this run's aside is made below
+  cp -f "$VERBIN" "$_new" 2>/dev/null && chmod +x "$_new" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
+  if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+    mv -f "$TARGET" "$_old" 2>/dev/null || { rm -f "$_new" 2>/dev/null; return 1; }
+  fi
+  mv -f "$_new" "$TARGET" 2>/dev/null || { mv -f "$_old" "$TARGET" 2>/dev/null; rm -f "$_new" 2>/dev/null; return 1; }
+  return 0
+}
+_stable_entry() {
+  [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
+  if [ "$_stable_mode" = link ]; then
+    ln -sfn "../versions/$VER/clavity-ls.exe" "$TARGET" 2>/dev/null && [ -x "$TARGET" ] && return 0
+  fi
+  _stable_copy
+}
+
+# Resume: the versioned binary is complete (a previous run placed it and was interrupted before the stable entry or the stamp):
+# nothing to download. It is never rewritten.
+if [ -x "$VERBIN" ]; then
+  if _stable_entry; then
+    printf '%s' "$VER" > "$STAMP"
+    rm -f "$STAMP.fail" 2>/dev/null
+    _launcher
+    exit 0
+  fi
+  _note "could not refresh $TARGET (an older clavity-ls may be running from it); the plugin's MCP server runs from $VERBIN and is unaffected"; exit 0
+fi
 
 for _t in curl tar; do command -v "$_t" >/dev/null 2>&1 || { _note "'$_t' not found (needed to auto-fetch)"; exit 0; }; done
 
@@ -192,12 +244,24 @@ _bin="$_tmp/clavity-ls.exe"; [ -f "$_bin" ] || _bin="$_tmp/clavity-ls"
 [ -f "$_bin" ] || _bin=$(find "$_tmp" -maxdepth 2 -type f -name 'clavity-ls*' ! -name "$ASSET" ! -name "$ASSET.sha256" | head -1)
 [ -f "$_bin" ] || { _note "archive $ASSET contained no clavity-ls binary"; exit 0; }
 chmod +x "$_bin" 2>/dev/null
-cp -f "$_bin" "$TARGET" 2>/dev/null || { _note "could not place binary at $TARGET"; exit 0; }
-chmod +x "$TARGET" 2>/dev/null
+# Place into the version's OWN directory under a staging name in that same directory, then rename: a process started a moment
+# later never sees a partial file, and an installed version is never overwritten (we only get here when VERBIN is not executable).
+mkdir -p "$VERDIR" 2>/dev/null || { _note "cannot create $VERDIR"; exit 0; }
+_stage="$VERDIR/.clavity-ls.new.$$"
+if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null && mv -f "$_stage" "$VERBIN" 2>/dev/null; then :; else
+  rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0
+fi
+# The stamp is written only once the stable entry points at the new binary; if that fails the next run resumes from VERBIN
+# without downloading again (see Resume above).
+_stable_entry || { _note "installed $VERBIN but could not refresh $TARGET (an older clavity-ls may be running from it); the plugin's MCP server runs from $VERBIN and is unaffected"; exit 0; }
 printf '%s' "$VER" > "$STAMP"
 rm -f "$FAIL_STAMP" 2>/dev/null
-msg_ok="[clavity-ls] fetched $ASSET -> $TARGET. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
-msg_unverified="[clavity-ls] fetched $ASSET -> $TARGET, installed UNVERIFIED: the release publishes no .sha256 asset to check it against. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
+# Prune version directories older than a week, never the current one or the one the stamp named before this run. A process
+# started from an old version needs its directory until it exits, so age (not "everything but current") is the rule; a delete
+# of a directory in use fails harmlessly on Windows. Install tail only: the steady state never gets here. Fail-open.
+find "$DATA/versions" -mindepth 1 -maxdepth 1 -type d -mtime +7 ! -name "$VER" ! -name "${_st:-.}" -exec rm -rf {} + 2>/dev/null
+msg_ok="[clavity-ls] fetched $ASSET -> $VERBIN. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
+msg_unverified="[clavity-ls] fetched $ASSET -> $VERBIN, installed UNVERIFIED: the release publishes no .sha256 asset to check it against. If the clavity-ls MCP server failed to start in this session, run /mcp and reconnect it."
 _launcher_collect=1; _launcher; _launcher_collect=
 if [ "$_unverified" -eq 1 ]; then _say "$msg_unverified${_lnote:+ $_lnote}"; else _say "$msg_ok${_lnote:+ $_lnote}"; fi
 exit 0
