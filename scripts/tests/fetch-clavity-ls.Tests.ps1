@@ -824,6 +824,34 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    # A tool that prints something other than a 64-character lowercase hex digest gave no digest: "cannot tell", never "differs".
+    # (Mutants measured: dropping the length test on the digest survived every other row; so did dropping LC_ALL=C in _sha_of.)
+    It 'activates quietly when the sha256 tool prints a short digest' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'; [IO.File]::WriteAllText($stamp, '9.9.8')
+            Add-Shim $fx 'sha256sum' "#!/usr/bin/env bash`ncat >/dev/null`necho 'deadbeef  -'`n"
+            (Invoke-Fetch $fx 'fail').StdOut | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # At INSTALL the same rule decides what gets recorded: output that is not a lowercase hex digest is no digest, so no record
+    # is written (a release with no checksum asset, so the tool is not also verifying the download). The check on resume runs
+    # the parser inside its own LC_ALL=C, so only this path shows whether the parser sets it itself.
+    It 'records nothing when the sha256 tool prints 64 characters that are not lowercase hex, whatever the locale' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            $c = Get-Content -Raw -LiteralPath (Join-Path $fx.Shim 'curl')
+            $c = $c.Replace("  ok) printf", "  nosum) printf '[{`"assets`":[{`"name`":`"%s`",`"browser_download_url`":`"https://x/d/%s`"}]}]' `"`$FAKE_ASSET`" `"`$FAKE_ASSET`";;`n  ok) printf")
+            [IO.File]::WriteAllText((Join-Path $fx.Shim 'curl'), $c)
+            Add-Shim $fx 'sha256sum' ("#!/usr/bin/env bash`ncat >/dev/null`necho '" + ('A' * 64) + "  -'`n")
+            $rc = Join-Path $fx.Root 'bashenv'; [IO.File]::WriteAllText($rc, "shopt -u globasciiranges 2>/dev/null`n")
+            Get-Message (Invoke-Fetch $fx 'nosum' -Extra @{ BASH_ENV = $rc; LC_ALL = 'en_US.UTF-8' }) | Should -Match 'UNVERIFIED'
+            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     # The same protection for a binary the hook did not place itself (put there by hand, as the manual-install note says, or
     # by a build that predates the rule): it is made read-only before a link to it is published.
     It 'makes a versioned binary it did not place itself read-only before linking to it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
