@@ -194,7 +194,10 @@ gen-cheatsheet-literals:
 release:
     pwsh -NoProfile -File scripts/release.ps1
 
-# Preview what `just release` would do — compute + notes, NO writes/tag.
+# Not write-free in the strict sense: it runs `git fetch --tags` and rewrites the gitignored
+# .clavity/release.log. It refuses once an un-pushed `chore(release)` commit exists; use
+# `release-resume-dry` then.
+# Preview what `just release` would do — compute + notes; no tracked-file change, commit, tag or push.
 release-dry:
     pwsh -NoProfile -File scripts/release.ps1 -WhatIf
 
@@ -205,7 +208,8 @@ release-dry:
 release-resume:
     pwsh -NoProfile -File scripts/release.ps1 -Resume
 
-# Say what `release-resume` WOULD drop, and whether the replay is conflict-free. NO writes.
+# Like `release-dry`, it still runs `git fetch --tags` and rewrites the gitignored .clavity/release.log.
+# Say what `release-resume` WOULD drop, and whether the replay is conflict-free. Drops nothing.
 release-resume-dry:
     pwsh -NoProfile -File scripts/release.ps1 -Resume -WhatIf
 
