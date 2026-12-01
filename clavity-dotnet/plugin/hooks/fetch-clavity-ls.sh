@@ -231,7 +231,16 @@ _stable_entry() {
   # destination) and still look executable: move it aside, whole, by the same epoch-named rule as a replaced file.
   if [ -d "$TARGET" ]; then _epoch; mv -f "$TARGET" "$TARGET.old.$_E.$$" 2>/dev/null; fi
   if [ "$_stable_mode" = link ]; then
-    rm -f "$_l" 2>/dev/null     # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
+    # The link makes VERBIN reachable through TARGET, and hooks up to 0.21.0 place their download with `cp -f "$_bin" "$TARGET"`,
+    # which opens its destination for writing THROUGH a symlink: a writable VERBIN would be overwritten in place with another
+    # version, and both the steady state and the resume path would then trust it. Read-only, that open fails and cp -f replaces
+    # the LINK instead (measured with GNU cp; BSD cp documents the same), so the version stays what was installed and the next
+    # run of this hook only re-points the entry. Done here, before the link exists, so it also covers a VERBIN this run did not
+    # place (resume, a manual install). The directory stays writable: prune and the staged rename need that, not the file.
+    # Not under the copy strategy: no link, nothing to protect, and on Windows a read-only attribute only hinders a delete.
+    # root ignores file modes, so this does not hold for a hook run as root (stated in the plugin README). Fail-open.
+    chmod a-w "$VERBIN" 2>/dev/null
+    rm -f "$_l" 2>/dev/null    # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
     if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
     rm -f "$_l" 2>/dev/null
   fi

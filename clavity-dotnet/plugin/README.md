@@ -87,6 +87,13 @@ Three limits of that layout, on every platform:
   so nothing happens there; Linux and macOS delete it, and a `clavity-ls` still running from that directory then fails the same
   way. It takes a session left open for more than a week across at least three newer installs. Restart that session.
 
+On Linux and macOS the installed binary is made read-only before the stable entry links to it. Plugin versions up to 0.21.0 place
+their download by copying onto `bin/clavity-ls.exe`, which would otherwise write through that link into the newer version's
+directory (after a downgrade, for example); with a read-only target the copy replaces the link instead, and the next session on the
+newer version points it back. This does not hold when Claude Code runs as root, which ignores file modes: after going back to
+0.21.0 or older as root, delete `${CLAUDE_PLUGIN_DATA}/versions/<version>` for the newer version before returning to it, so it is
+fetched again.
+
 Golden-header injection +
 the permanent-learning loop are the optional **agy-autotrain** add-on; this core plugin works without it.
 

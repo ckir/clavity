@@ -647,6 +647,61 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeExactly '9.9.9'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    # Review fold I1. Hooks up to 0.21.0 place their download with `cp -f "$_bin" "$TARGET"`, and TARGET is now a symlink into
+    # versions/<VER>/. cp opens the destination for writing THROUGH the link, so a writable versioned binary is overwritten in
+    # place and the next run of the newer hook trusts it. A read-only one makes that open fail, and cp -f then replaces the
+    # LINK instead (measured with GNU cp). The statements below are the old hook's own placement lines, in its order.
+    It 'keeps an installed version intact when a pre-versioned hook copies its binary over the stable link' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: root ignores a read-only file, so nothing can stop its copy through the link'; return }
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $bin = Join-Path $fx.Data 'bin'; $entry = Join-Path $bin 'clavity-ls.exe'; $stamp = Join-Path $bin '.clavity-ls.version'
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            (Get-Item -LiteralPath $entry).LinkType | Should -BeExactly 'SymbolicLink'
+            $old = Join-Path $fx.Root 'old-binary'; [IO.File]::WriteAllText($old, 'OLD-9.9.8')
+            & $script:Bash -c 'cp -f "$1" "$2" 2>/dev/null || exit 9; chmod +x "$2" 2>/dev/null; printf %s 9.9.8 > "$3"' _ $old $entry $stamp
+            $LASTEXITCODE | Should -Be 0
+            Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN' -Because 'the old hook must not be able to write into versions/'
+            Get-Content -Raw -LiteralPath $entry | Should -BeExactly 'OLD-9.9.8' -Because 'the old hook still gets the entry it expects'
+            # The newer hook comes back with no network: it must re-point the entry at the untouched version and re-stamp.
+            $log = Join-Path $fx.Root 'curl.log'
+            Invoke-Fetch $fx 'fail' -Extra @{ FAKE_LOG = $log } | Out-Null
+            Test-Path -LiteralPath $log | Should -BeFalse
+            (Get-Item -LiteralPath $entry).LinkType | Should -BeExactly 'SymbolicLink'
+            Get-Content -Raw -LiteralPath $entry | Should -BeExactly 'BIN'
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # The same protection for a binary the hook did not place itself (put there by hand, as the manual-install note says, or
+    # by a build that predates the rule): it is made read-only before a link to it is published.
+    It 'makes a versioned binary it did not place itself read-only before linking to it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Set-Installed $fx
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') -Force
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band $write) | Should -Not -Be 0 -Because 'the fixture starts writable, or this row proves nothing'
+            Invoke-Fetch $fx 'fail' | Out-Null
+            (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType | Should -BeExactly 'SymbolicLink'
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band $write) | Should -Be 0
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band [IO.UnixFileMode]::UserExecute) | Should -Not -Be 0
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # The copy strategy never publishes a link into versions/, so there is nothing to protect and the mode is left alone (on
+    # Windows a read-only attribute would only get in the way of a later delete).
+    It 'leaves the versioned binary writable under the copy strategy' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched'
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'prunes version directories older than a week but keeps the current and the previous one' -Tag 'LinuxOnly' -Skip:($IsWindows) {
         $fx = New-Fx
         try {
@@ -809,7 +864,11 @@ exec /usr/bin/ln "$@"
                 [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), $case.Stamp)   # a NEWER version was activated since
                 $newer = Join-Path $fx.Data "versions/$($case.Stamp)"; New-Item -ItemType Directory -Force -Path $newer | Out-Null
                 [IO.File]::WriteAllText((Join-Path $newer 'clavity-ls.exe'), 'NEWER-BIN'); Set-ShimExecutable -Path (Join-Path $newer 'clavity-ls.exe')
+                # The entry is a symlink into versions/9.9.9 here (a copy on Windows). Replace the ENTRY: writing to the name would
+                # go through the link into the installed version, which is read-only for exactly that reason (review fold I1).
+                Remove-Item -LiteralPath (Join-Path $bin 'clavity-ls.exe') -Force
                 [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'NEWER-ENTRY'); Set-ShimExecutable -Path (Join-Path $bin 'clavity-ls.exe')
+                Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN' -Because 'the setup must not have touched the installed version'
                 $res = Invoke-Fetch $fx 'fail'                                                  # this session runs 9.9.9, already installed
                 $res.StdOut | Should -BeNullOrEmpty -Because $case.Note
                 Get-Content -Raw -LiteralPath (Join-Path $bin 'clavity-ls.exe') | Should -BeExactly 'NEWER-ENTRY' -Because $case.Note
