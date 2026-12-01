@@ -4782,6 +4782,12 @@ Deferred because it is dev tooling, none of it is a defect a user can hit, and t
 
 Rank 2 of `agy-consult-recovery.sh` fills whatever the 3 slots leave free (`_shown_r2`), so a repository with no open on-convention seam lists the 3 newest unrecognised seams, one per line, at every session start. Not backfilling would be the largest cut to that noise, but it changes what a recovery hook shows for a seam that may really be interrupted, and the hook's rule is that recovery errs loud, so it waits for the owner. The peer's other idea, a first-class `agy-negotiate` token, needs a fifth marker and writer; its claim that 101 of the 229 off-convention seams are negotiate seams restates the fork-or-negotiat count and is not measured for `negotiate` alone (6 of 22 on the Linux box).
 
+### §126 — the launcher library writes one note file per released version under `bin/` and nothing ever removes them
+
+**Status:** OPEN 2026-12-01 - verified: `clavity-ls-launcher-lib.sh` creates `.path-note.<VER>` (`:68`, `:161`), `.foreign-note.<VER>` (`:138`) and `.optout-note.<VER>` (`:184`, `:191`) and no hook removes any of them; bytes, not behaviour.
+
+Each note is a zero-byte stamp that keeps its message to once per plugin version, so `${CLAUDE_PLUGIN_DATA}/bin/` gains up to three empty files for every release a machine installs. The fix is a prune of the stamps whose version is neither the current one nor the stamp's previous one, beside the existing version-directory prune in `fetch-clavity-ls.sh`. Found at the issue #156 capstone (round 4); it predates that change (the versioned-install work only changed where the entry point lives) and was deferred there, not fixed.
+
 ## Non-goals / accepted limitations
 
 - **True mid-turn push to Claude Code** — none exists; long-poll `await-reply` / a bounded idle-wait is the
