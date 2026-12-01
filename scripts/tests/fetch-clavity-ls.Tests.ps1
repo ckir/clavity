@@ -792,6 +792,9 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
         $fx = New-Fx
         try {
             Add-MvShim $fx
+            # An EARLIER binary's record is already there (the user removed only the binary): it must not outlive this failure.
+            $ver = Join-Path $fx.Data 'versions/9.9.9'; New-Item -ItemType Directory -Force -Path $ver | Out-Null
+            [IO.File]::WriteAllText((Join-Path $ver '.clavity-ls.sha256'), ('0' * 64) + "`n")
             Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_FAIL_SUFFIX = '.clavity-ls.sha256' }) | Should -Match 'fetched'
             @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
@@ -855,26 +858,54 @@ exec /usr/bin/sha256sum "$@"
     }
     # A run that placed the binary but found another run activating (the lock is held) leaves activation to that run. The binary
     # it placed must still end up read-only: the other run may have made ITS copy read-only before this one renamed over it.
-    It 'makes the binary it placed read-only even when another run holds the activation lock' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+    It 'when another run holds the activation lock, the binary it placed ends up <Want> under the <Mode> strategy' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
+        @{ Mode = 'link'; Want = 'read-only' }, @{ Mode = 'copy'; Want = 'writable' }
+    ) {
         $fx = New-Fx
         try {
             $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path (Join-Path $bin '.stable.lock') | Out-Null
-            Invoke-Fetch $fx 'ok' | Out-Null
+            Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = $Mode } | Out-Null
             $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
             Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN'
+            $mode = (Get-Item -LiteralPath $ver).UnixFileMode
             $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
-            ((Get-Item -LiteralPath $ver).UnixFileMode -band $write) | Should -Be 0
+            ($mode -band [IO.UnixFileMode]::UserExecute) | Should -Not -Be 0 -Because 'read-only must not cost the execute bit'
+            if ($Want -eq 'read-only') { ($mode -band $write) | Should -Be 0 } else { ($mode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0 }
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # --- capstone round 3 ---
+    # The version is ALREADY active (the stable link and a current stamp are in bin/) and only its directory is gone - which is
+    # what the repair the mismatch message asks for leaves behind. The link resolves again the moment the new binary gets its
+    # name, and with a current stamp no later run will pass through activation, so the binary must be read-only BEFORE that
+    # rename: a hook killed right after it (here, by the shim) must not leave a writable binary behind a live link for good.
+    It 'places the binary read-only from the start when a stable link is already waiting for it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $verDir = Join-Path $fx.Data 'versions/9.9.9'; $ver = Join-Path $verDir 'clavity-ls.exe'
+            (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType | Should -BeExactly 'SymbolicLink'
+            Remove-Item -LiteralPath $verDir -Recurse -Force
+            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_KILL_AFTER = '/versions/9.9.9/clavity-ls.exe' } | Out-Null
+            Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN' -Because 'the shim let the rename happen before it ended the hook'
+            Test-Path -LiteralPath (Join-Path $verDir '.clavity-ls.sha256') | Should -BeFalse -Because 'the hook was ended before it wrote the record, or this row is not testing the gap'
+            $mode = (Get-Item -LiteralPath $ver).UnixFileMode
+            $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
+            ($mode -band $write) | Should -Be 0
+            ($mode -band [IO.UnixFileMode]::UserExecute) | Should -Not -Be 0
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     # A tool that prints something other than a 64-character lowercase hex digest gave no digest: "cannot tell", never "differs".
     # (Mutants measured: dropping the length test on the digest survived every other row; so did dropping LC_ALL=C in _sha_of.)
-    It 'activates quietly when the sha256 tool prints a short digest' {
+    It 'activates quietly when the sha256 tool prints a digest of the wrong length (<Name>)' -ForEach @(
+        @{ Name = 'short'; Digest = 'deadbeef' }, @{ Name = 'long'; Digest = ('0' * 65) }
+    ) {
         $fx = New-Fx
         try {
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
             $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'; [IO.File]::WriteAllText($stamp, '9.9.8')
-            Add-Shim $fx 'sha256sum' "#!/usr/bin/env bash`ncat >/dev/null`necho 'deadbeef  -'`n"
+            Add-Shim $fx 'sha256sum' "#!/usr/bin/env bash`ncat >/dev/null`necho '$Digest  -'`n"
             (Invoke-Fetch $fx 'fail').StdOut | Should -BeNullOrEmpty
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1012,6 +1043,9 @@ last="${!#}"; hasnew=0; for a in "$@"; do case "$a" in *.new.*) hasnew=1;; esac;
 if [ -n "${FAKE_MV_FAIL_SUFFIX:-}" ] && [ "$hasnew" = 1 ] && [[ "$last" == *"$FAKE_MV_FAIL_SUFFIX" ]]; then
   [ -n "${FAKE_MV_RACER:-}" ] && { printf '%s' "$FAKE_MV_RACER" > "$last"; [ -n "${FAKE_MV_RACER_EXEC:-}" ] && chmod +x "$last"; }
   exit 1
+fi
+if [ -n "${FAKE_MV_KILL_AFTER:-}" ] && [[ "$last" == *"$FAKE_MV_KILL_AFTER" ]]; then
+  /usr/bin/mv "$@"; kill -TERM "$PPID"; sleep 2; exit 0
 fi
 if [ -n "${FAKE_MV_LOCK_LOG:-}" ] && [[ "$last" == *.clavity-ls.version ]]; then
   [ -d "${FAKE_LOCK_PATH:-/nonexistent}" ] && echo "the lock is held at the stamp rename" >> "$FAKE_MV_LOCK_LOG"
