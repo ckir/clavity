@@ -613,7 +613,8 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
         $fx = New-Fx
         try {
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
-            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
+            # The binary and the record of its sha256 (review fold I1), nothing else.
+            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name | Sort-Object) | Should -BeExactly @('.clavity-ls.sha256', 'clavity-ls.exe')
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'with the Windows strategy (a real copy, not a link) still places a complete stable entry and moves the old one aside' {
@@ -671,6 +672,70 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             (Get-Item -LiteralPath $entry).LinkType | Should -BeExactly 'SymbolicLink'
             Get-Content -Raw -LiteralPath $entry | Should -BeExactly 'BIN'
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Review fold I1, the root case. A read-only file does not stop root, so the hook also records the sha256 of the binary it
+    # placed and compares it whenever it is about to activate that version again (stamp or stable entry not current). It only
+    # REPORTS a difference: replacing the file could break a server still running from it (issue #156 itself).
+    It 'records the sha256 of the binary it placed, on one line beside it' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $ver = Join-Path $fx.Data 'versions/9.9.9'
+            $want = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $ver 'clavity-ls.exe')).Hash.ToLowerInvariant()
+            Get-Content -Raw -LiteralPath (Join-Path $ver '.clavity-ls.sha256') | Should -BeExactly "$want`n"
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'reports a versioned binary that no longer matches its recorded sha256 and does not activate it' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $bin = Join-Path $fx.Data 'bin'; $stamp = Join-Path $bin '.clavity-ls.version'
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            # What root's copy through the link leaves behind: other content in the versioned file, an older version in the stamp.
+            if (-not $IsWindows) { & chmod u+w $ver }
+            [IO.File]::WriteAllText($ver, 'OLD-9.9.8'); [IO.File]::WriteAllText($stamp, '9.9.8')
+            $log = Join-Path $fx.Root 'curl.log'
+            $msg = Get-Message (Invoke-Fetch $fx 'fail' -Extra @{ FAKE_LOG = $log })
+            $msg | Should -Match 'is not the binary this plugin version installed'
+            $msg | Should -Match ([regex]::Escape('versions/9.9.9'))
+            $msg | Should -Not -Match 'install clavity-ls manually'
+            Test-Path -LiteralPath $log | Should -BeFalse -Because 'it reports; it does not fetch over a file a server may run from'
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.8' -Because 'a binary that failed the check is not activated'
+            Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'OLD-9.9.8' -Because 'the file is left for the user to remove'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # The distractors for the row above: each state that must NOT be reported, because the hook cannot know better.
+    It 'activates a versioned binary without complaint when <Case>' -ForEach @(
+        @{ Case = 'the record matches';                 Record = 'keep';    Tools = $null }
+        @{ Case = 'there is no record (placed by hand)'; Record = 'remove';  Tools = $null }
+        @{ Case = 'the record is not a sha256';         Record = 'garbage'; Tools = $null }
+        @{ Case = 'the record differs but no sha256 tool is available'; Record = 'wrong'; Tools = 'none' }
+    ) {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'; $rec = Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'
+            switch ($Record) {
+                'remove'  { Remove-Item -LiteralPath $rec -Force }
+                'garbage' { [IO.File]::WriteAllText($rec, "not a hash`n") }
+                'wrong'   { [IO.File]::WriteAllText($rec, ('0' * 64) + "`n") }
+            }
+            [IO.File]::WriteAllText($stamp, '9.9.8')
+            $extra = @{}; if ($Tools) { $extra.CLAVITY_SHA_TOOLS = $Tools }
+            (Invoke-Fetch $fx 'fail' -Extra $extra).StdOut | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'reports a record that differs when the sha256 tool is available (the control for the no-tool row above)' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'), ('0' * 64) + "`n"); [IO.File]::WriteAllText($stamp, '9.9.8')
+            Get-Message (Invoke-Fetch $fx 'fail') | Should -Match 'is not the binary this plugin version installed'
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.8'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

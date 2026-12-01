@@ -90,9 +90,14 @@ Three limits of that layout, on every platform:
 On Linux and macOS the installed binary is made read-only before the stable entry links to it. Plugin versions up to 0.21.0 place
 their download by copying onto `bin/clavity-ls.exe`, which would otherwise write through that link into the newer version's
 directory (after a downgrade, for example); with a read-only target the copy replaces the link instead, and the next session on the
-newer version points it back. This does not hold when Claude Code runs as root, which ignores file modes: after going back to
-0.21.0 or older as root, delete `${CLAUDE_PLUGIN_DATA}/versions/<version>` for the newer version before returning to it, so it is
-fetched again.
+newer version points it back.
+
+That does not stop root, which ignores file modes. So the hook also records the sha256 of each binary it installs
+(`versions/<version>/.clavity-ls.sha256`) and compares it whenever it is about to activate that version again, for example on
+returning to it after a downgrade. If they differ it activates nothing and says so; it does not replace the file, because a
+server may still be running from it. Close every Claude Code session, delete `${CLAUDE_PLUGIN_DATA}/versions/<version>` and
+start a new session to fetch it again. The check does not run at a session start where the version stamp is already current
+(that path starts no process), needs `sha256sum` or `shasum`, and skips a binary with no record (one you placed by hand).
 
 Golden-header injection +
 the permanent-learning loop are the optional **agy-autotrain** add-on; this core plugin works without it.

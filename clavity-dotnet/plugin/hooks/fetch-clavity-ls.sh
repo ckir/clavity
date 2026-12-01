@@ -238,7 +238,7 @@ _stable_entry() {
     # run of this hook only re-points the entry. Done here, before the link exists, so it also covers a VERBIN this run did not
     # place (resume, a manual install). The directory stays writable: prune and the staged rename need that, not the file.
     # Not under the copy strategy: no link, nothing to protect, and on Windows a read-only attribute only hinders a delete.
-    # root ignores file modes, so this does not hold for a hook run as root (stated in the plugin README). Fail-open.
+    # root ignores file modes, so this does not hold for a hook run as root: the integrity record (SHAREC) is for that. Fail-open.
     chmod a-w "$VERBIN" 2>/dev/null
     rm -f "$_l" 2>/dev/null    # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
     if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
@@ -310,6 +310,46 @@ _activate() {
   return $_rc
 }
 
+# The sha256 tool, if any (see CLAVITY_SHA_TOOLS further down, where the download is verified). command -v is a builtin.
+_hash=''
+for _t in ${CLAVITY_SHA_TOOLS-sha256sum shasum}; do
+  case "$_t" in sha256sum|shasum) command -v "$_t" >/dev/null 2>&1 && { _hash=$_t; break; } ;; esac
+done
+# INTEGRITY RECORD (review fold I1, the root case). Making VERBIN read-only (see _stable_entry) stops an older hook's copy
+# through the stable link, but not for root, which ignores file modes. So the run that PLACES a binary also records its sha256
+# beside it, and a run that is about to activate that version again compares the two.
+#   _sha_of FILE   sets _H to the file's sha256 (64 lowercase hex), or to '' when there is no tool or it failed. The file goes
+#                  in on stdin, so the tool never prints (or escapes) a path.
+#   _integrity_bad returns 0 ONLY when a well-formed record exists, a tool is available, and the binary's sha256 differs.
+#                  No record (placed by hand as the manual-install note says, or installed with no tool), a record that is not
+#                  a sha256, or no tool: the hook cannot know better and says nothing (fail-open, like everything else here).
+# Checked on the resume path only: the steady state must stay free of processes, so a binary changed while the stamp still
+# names this version (root, and the old hook killed between its copy and its stamp) is not seen. Stated in the plugin README.
+SHAREC="$VERDIR/.clavity-ls.sha256"
+_H=''
+_sha_of() {
+  _H=''
+  [ -n "$_hash" ] || return 0
+  if [ "$_hash" = sha256sum ]; then _H=$(sha256sum < "$1" 2>/dev/null); else _H=$(shasum -a 256 < "$1" 2>/dev/null); fi
+  _H=${_H%%[!0-9a-f]*}
+  [ "${#_H}" -eq 64 ] || _H=''
+  return 0
+}
+_integrity_bad() {
+  local _want=''
+  [ -n "$_hash" ] || return 1
+  IFS= read -r _want 2>/dev/null < "$SHAREC"
+  _want=${_want%$'\r'}
+  case "$_want" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#_want}" -eq 64 ] || return 1
+  _sha_of "$VERBIN"
+  [ -n "$_H" ] || return 1
+  [ "$_H" != "$_want" ]
+}
+_integrity_fail() {
+  msg_integrity="[clavity-ls] $VERBIN is not the binary this plugin version installed: its sha256 no longer matches the one recorded at install (an older plugin version may have copied over it). It was NOT activated. Close every Claude Code session, delete the directory $VERDIR and start a new session to fetch it again."
+}
+
 # Resume: the versioned binary is complete (a previous run placed it and was interrupted before the stable entry or the stamp):
 # nothing to download. It is never rewritten.
 if [ -x "$VERBIN" ]; then
@@ -317,6 +357,9 @@ if [ -x "$VERBIN" ]; then
   # entry or the stamp that a newer version activated: the stamp is what protects the newer version's directory from the prune.
   # (Checked again under the lock in _activate; this first look keeps a compact in an old session from taking the lock at all.)
   if _newer_active "$_st"; then _launcher; exit 0; fi
+  # Not the binary that was installed: say so and activate nothing. It is not replaced here - a server may be running from it,
+  # and replacing a running server's file is issue #156 itself - so the user removes the directory with no session open.
+  if _integrity_bad; then _integrity_fail; _say "$msg_integrity"; exit 0; fi
   _activate
   case $? in
     1) _stable_fail; _say "$msg_stable"; exit 0 ;;
@@ -374,10 +417,7 @@ fi
 # written, so a later session retries once a hasher exists.
 # CLAVITY_SHA_TOOLS (default "sha256sum shasum") lists the tools to try, in order. Setting it can only REMOVE tools, which makes
 # the hook refuse a checksummed release; it can never skip a verification. The tests use it to stand in for a machine with neither.
-_hash=''
-for _t in ${CLAVITY_SHA_TOOLS-sha256sum shasum}; do
-  case "$_t" in sha256sum|shasum) command -v "$_t" >/dev/null 2>&1 && { _hash=$_t; break; } ;; esac
-done
+# (_hash itself is chosen above the resume path, which needs it for the integrity record.)
 if [ -n "$_shaurl" ] && [ -z "$_hash" ]; then
   _note "release publishes a sha256 for $ASSET but neither sha256sum nor shasum is available to verify it; refusing to install"; exit 0
 fi
@@ -416,8 +456,16 @@ if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null; then
   # A concurrent hook (two worktrees, or startup plus resume) may have installed this version since the check at the top, and a
   # server may already run from it: never rename over it (on Windows that would fail anyway). Already there counts as placed.
   if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null
-  elif ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
-    if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
+  else
+    _sha_of "$_stage"      # of the staged file, BEFORE it gets its final name: what THIS run is about to place
+    if ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
+      if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
+    elif [ -n "$_H" ]; then
+      # Only the run that placed the binary records it (a run that found another's binary there has nothing to say about it),
+      # and only after the rename: a kill in between leaves a binary with no record, which is trusted, never a record for a
+      # binary that is not there. Staged under a name the stale-staging sweep already covers, then renamed. Fail-open.
+      printf '%s\n' "$_H" 2>/dev/null > "$_stage.sha" && mv -f "$_stage.sha" "$SHAREC" 2>/dev/null || rm -f "$_stage.sha" 2>/dev/null
+    fi
   fi
 else
   rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0
