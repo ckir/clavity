@@ -235,13 +235,17 @@ _stable_entry() {
     # which opens its destination for writing THROUGH a symlink: a writable VERBIN would be overwritten in place with another
     # version, and both the steady state and the resume path would then trust it. Read-only, that open fails and cp -f replaces
     # the LINK instead (measured with GNU cp; BSD cp documents the same), so the version stays what was installed and the next
-    # run of this hook only re-points the entry. Done here, before the link exists, so it also covers a VERBIN this run did not
+    # run of this hook only re-points the entry. Done here, before the link is published, so it also covers a VERBIN this run did not
     # place (resume, a manual install). The directory stays writable: prune and the staged rename need that, not the file.
     # Not under the copy strategy: no link, nothing to protect, and on Windows a read-only attribute only hinders a delete.
     # root ignores file modes, so this does not hold for a hook run as root: the integrity record (SHAREC) is for that. Fail-open.
-    chmod a-w "$VERBIN" 2>/dev/null
+    # Only once the link could be STAGED (under a private name no other hook touches), and before it is renamed onto TARGET: where
+    # ln -s fails (exFAT, SMB) the copy fallback below publishes no link, so VERBIN and its copy stay writable.
     rm -f "$_l" 2>/dev/null    # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
-    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
+    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null; then
+      chmod a-w "$VERBIN" 2>/dev/null
+      if mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
+    fi
     rm -f "$_l" 2>/dev/null
   fi
   _stable_copy
@@ -328,15 +332,18 @@ done
 SHAREC="$VERDIR/.clavity-ls.sha256"
 _H=''
 _sha_of() {
+  local LC_ALL=C      # [0-9a-f] below must be the ASCII ranges: by locale collation A-E and accented letters sort inside a-f
   _H=''
   [ -n "$_hash" ] || return 0
-  if [ "$_hash" = sha256sum ]; then _H=$(sha256sum < "$1" 2>/dev/null); else _H=$(shasum -a 256 < "$1" 2>/dev/null); fi
+  # 2>/dev/null precedes the <: a file that cannot be opened (unreadable, just removed) must not put a raw shell diagnostic on
+  # the hook's stderr. No digest then, which the callers read as "cannot tell".
+  if [ "$_hash" = sha256sum ]; then _H=$(sha256sum 2>/dev/null < "$1"); else _H=$(shasum -a 256 2>/dev/null < "$1"); fi
   _H=${_H%%[!0-9a-f]*}
   [ "${#_H}" -eq 64 ] || _H=''
   return 0
 }
 _integrity_bad() {
-  local _want=''
+  local LC_ALL=C _want=''
   [ -n "$_hash" ] || return 1
   IFS= read -r _want 2>/dev/null < "$SHAREC"
   _want=${_want%$'\r'}
@@ -347,7 +354,7 @@ _integrity_bad() {
   [ "$_H" != "$_want" ]
 }
 _integrity_fail() {
-  msg_integrity="[clavity-ls] $VERBIN is not the binary this plugin version installed: its sha256 no longer matches the one recorded at install (an older plugin version may have copied over it). It was NOT activated. Close every Claude Code session, delete the directory $VERDIR and start a new session to fetch it again."
+  msg_integrity="[clavity-ls] $VERBIN is not the binary this plugin version installed: its sha256 no longer matches the one recorded at install (an older plugin version may have copied over it). The clavity-ls MCP server of this plugin version starts from that file, so do not rely on its tools until this is repaired: close every Claude Code session, delete the directory $VERDIR and start a new session to fetch it again."
 }
 
 # Resume: the versioned binary is complete (a previous run placed it and was interrupted before the stable entry or the stamp):
@@ -357,8 +364,10 @@ if [ -x "$VERBIN" ]; then
   # entry or the stamp that a newer version activated: the stamp is what protects the newer version's directory from the prune.
   # (Checked again under the lock in _activate; this first look keeps a compact in an old session from taking the lock at all.)
   if _newer_active "$_st"; then _launcher; exit 0; fi
-  # Not the binary that was installed: say so and activate nothing. It is not replaced here - a server may be running from it,
-  # and replacing a running server's file is issue #156 itself - so the user removes the directory with no session open.
+  # Not the binary that was installed: say so, and leave the stable entry and the stamp alone. That does NOT keep the file out
+  # of use - .mcp.json starts the MCP server from VERBIN itself - which is why the message says so. It is not replaced here: a
+  # server may be running from it, and replacing a running server's file is issue #156 itself. The user removes the directory
+  # with no session open.
   if _integrity_bad; then _integrity_fail; _say "$msg_integrity"; exit 0; fi
   _activate
   case $? in
@@ -458,6 +467,10 @@ if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null; then
   if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null
   else
     _sha_of "$_stage"      # of the staged file, BEFORE it gets its final name: what THIS run is about to place
+    # No executable binary is here, so a record that is belongs to an EARLIER one (the user removed only the binary): remove it
+    # BEFORE the new binary gets its name, or it would sit beside a binary it does not describe - for good if this run cannot
+    # hash (no tool), and for the moment between the two renames otherwise - and a later activation would report a good install.
+    rm -f "$SHAREC" 2>/dev/null
     if ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
       if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
     elif [ -n "$_H" ]; then

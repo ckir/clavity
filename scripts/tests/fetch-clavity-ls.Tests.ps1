@@ -702,6 +702,9 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             $msg = Get-Message (Invoke-Fetch $fx 'fail' -Extra @{ FAKE_LOG = $log })
             $msg | Should -Match 'is not the binary this plugin version installed'
             $msg | Should -Match ([regex]::Escape('versions/9.9.9'))
+            # .mcp.json starts the MCP server from that very file, so the message must not read as if it had been kept out of use.
+            $msg | Should -Match 'MCP server .* starts from that file'
+            $msg | Should -Not -Match 'NOT activated'
             $msg | Should -Not -Match 'install clavity-ls manually'
             Test-Path -LiteralPath $log | Should -BeFalse -Because 'it reports; it does not fetch over a file a server may run from'
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.8' -Because 'a binary that failed the check is not activated'
@@ -714,6 +717,8 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
         @{ Case = 'there is no record (placed by hand)'; Record = 'remove';  Tools = $null }
         @{ Case = 'the record is not a sha256';         Record = 'garbage'; Tools = $null }
         @{ Case = 'the record differs but no sha256 tool is available'; Record = 'wrong'; Tools = 'none' }
+        @{ Case = 'the record is hex but not 64 characters (a truncated write)'; Record = 'short'; Tools = $null }
+        @{ Case = 'the record matches and ends with a Windows line ending';     Record = 'crlf';  Tools = $null }
     ) {
         $fx = New-Fx
         try {
@@ -723,6 +728,8 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
                 'remove'  { Remove-Item -LiteralPath $rec -Force }
                 'garbage' { [IO.File]::WriteAllText($rec, "not a hash`n") }
                 'wrong'   { [IO.File]::WriteAllText($rec, ('0' * 64) + "`n") }
+                'short'   { [IO.File]::WriteAllText($rec, "deadbeef`n") }
+                'crlf'    { [IO.File]::WriteAllText($rec, (Get-Content -Raw -LiteralPath $rec).TrimEnd() + "`r`n") }
             }
             [IO.File]::WriteAllText($stamp, '9.9.8')
             $extra = @{}; if ($Tools) { $extra.CLAVITY_SHA_TOOLS = $Tools }
@@ -730,14 +737,90 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    It 'reports a record that differs when the sha256 tool is available (the control for the no-tool row above)' {
+    It 'reports a record that differs when the sha256 tool is available (the control for the no-tool row above), line ending <Name>' -ForEach @(
+        @{ Name = 'LF'; Eol = "`n" }, @{ Name = 'CRLF'; Eol = "`r`n" }
+    ) {
         $fx = New-Fx
         try {
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
             $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
-            [IO.File]::WriteAllText((Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'), ('0' * 64) + "`n"); [IO.File]::WriteAllText($stamp, '9.9.8')
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'), ('0' * 64) + $Eol); [IO.File]::WriteAllText($stamp, '9.9.8')
             Get-Message (Invoke-Fetch $fx 'fail') | Should -Match 'is not the binary this plugin version installed'
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.8'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # --- capstone round 1 of the review folds: each row names the defect it pins ---
+    # A binary the tool cannot read gives no sha256 at all. That is "cannot tell", not "differs": no report, and no raw shell
+    # diagnostic on stderr either (the redirect of stderr must come before the input redirect that can fail).
+    It 'activates quietly, with nothing on stderr, when the versioned binary cannot be read to check it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: root reads a file whatever its mode, so the unreadable case cannot be made'; return }
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'; $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            & chmod 0111 $ver; [IO.File]::WriteAllText($stamp, '9.9.8')
+            $res = Invoke-Fetch $fx 'fail'
+            $res.StdOut | Should -BeNullOrEmpty
+            $res.StdErr | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # A record left behind by an EARLIER binary of this version (the user removed only the binary) must not outlive it: a run that
+    # places a new binary and cannot hash it (unverified release, no tool) removes the record instead of leaving a false accuser.
+    It 'removes a stale sha256 record when it places a binary it cannot hash' {
+        $fx = New-Fx
+        try {
+            $c = Get-Content -Raw -LiteralPath (Join-Path $fx.Shim 'curl')
+            $c = $c.Replace("  ok) printf", "  nosum) printf '[{`"assets`":[{`"name`":`"%s`",`"browser_download_url`":`"https://x/d/%s`"}]}]' `"`$FAKE_ASSET`" `"`$FAKE_ASSET`";;`n  ok) printf")
+            [IO.File]::WriteAllText((Join-Path $fx.Shim 'curl'), $c)
+            $ver = Join-Path $fx.Data 'versions/9.9.9'; New-Item -ItemType Directory -Force -Path $ver | Out-Null
+            [IO.File]::WriteAllText((Join-Path $ver '.clavity-ls.sha256'), ('0' * 64) + "`n")
+            Get-Message (Invoke-Fetch $fx 'nosum' -Extra @{ CLAVITY_SHA_TOOLS = 'none' }) | Should -Match 'UNVERIFIED'
+            @(Get-ChildItem -LiteralPath $ver -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
+            # ...so the next activation, with a tool again, has nothing false to compare against.
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'bin/.clavity-ls.version'), '9.9.8')
+            (Invoke-Fetch $fx 'fail').StdOut | Should -BeNullOrEmpty
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It 'leaves neither a record nor its staging file when the record cannot be renamed into place' {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_FAIL_SUFFIX = '.clavity-ls.sha256' }) | Should -Match 'fetched'
+            @(Get-ChildItem -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Force | ForEach-Object Name) | Should -BeExactly @('clavity-ls.exe')
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # macOS has shasum and no sha256sum. CLAVITY_SHA_TOOLS removes sha256sum here so that arm runs on Linux too.
+    It 'records and checks with shasum when sha256sum is not available' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            $extra = @{ CLAVITY_SHA_TOOLS = 'shasum' }
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra $extra) | Should -Match 'fetched'
+            $ver = Join-Path $fx.Data 'versions/9.9.9'; $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
+            $want = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $ver 'clavity-ls.exe')).Hash.ToLowerInvariant()
+            Get-Content -Raw -LiteralPath (Join-Path $ver '.clavity-ls.sha256') | Should -BeExactly "$want`n"
+            [IO.File]::WriteAllText($stamp, '9.9.8')
+            (Invoke-Fetch $fx 'fail' -Extra $extra).StdOut | Should -BeNullOrEmpty -Because 'a matching record is not reported'
+            [IO.File]::WriteAllText((Join-Path $ver '.clavity-ls.sha256'), ('0' * 64) + "`n"); [IO.File]::WriteAllText($stamp, '9.9.8')
+            Get-Message (Invoke-Fetch $fx 'fail' -Extra $extra) | Should -Match 'is not the binary this plugin version installed'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # "Not a sha256" must mean the same in every locale. bash 3.2 (macOS) always collates bracket ranges by locale, where A-E
+    # and accented letters sort inside a-f; bash 4.3+ does too once globasciiranges is off, which BASH_ENV arranges here. Without
+    # LC_ALL=C in the check, 64 such characters pass as a record and a good binary is reported. (Where the en_US.UTF-8 locale is
+    # not installed bash falls back to C and this row cannot fail; it is not skipped, so it needs no inventory entry.)
+    It 'does not take 64 characters that are not lowercase hex for a record, whatever the locale: <Name>' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
+        @{ Name = 'uppercase A'; Char = 'A' }, @{ Name = 'a-acute'; Char = [string][char]0xE1 }
+    ) {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'), ($Char * 64) + "`n"); [IO.File]::WriteAllText($stamp, '9.9.8')
+            $rc = Join-Path $fx.Root 'bashenv'; [IO.File]::WriteAllText($rc, "shopt -u globasciiranges 2>/dev/null`n")
+            (Invoke-Fetch $fx 'fail' -Extra @{ BASH_ENV = $rc; LC_ALL = 'en_US.UTF-8' }).StdOut | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -1525,6 +1608,8 @@ exec /usr/bin/ln "$@"
             Get-Content -Raw -LiteralPath $log | Should -Match 'clavity-ls\.exe\.new\.' -Because 'the link strategy was attempted, so the copy is the FALLBACK and not copy mode'
             $entry = Get-Item -Force -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')
             $entry.LinkType | Should -BeNullOrEmpty -Because 'the fallback is a regular file'
+            # No link was published, so nothing reaches the versioned binary and it must not have been made read-only.
+            ((Get-Item -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe')).UnixFileMode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0
             Get-Content -Raw -LiteralPath $entry.FullName | Should -BeExactly 'BIN'
             Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeExactly '9.9.9'
             @(Get-ChildItem -Force -LiteralPath (Join-Path $fx.Data 'bin') | Where-Object Name -Match '\.new\.').Count | Should -Be 0 -Because 'no staging file or link is left behind'
