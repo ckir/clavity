@@ -68,7 +68,14 @@ is replaced under it (issue #156); versions older than a week are pruned, except
 Windows) for a terminal and the PATH launcher; on Windows a `clavity-ls` started from that name before an upgrade can fail once
 it next loads an assembly, so restart it after upgrading.
 
-Two limits of that layout, on every platform:
+Three limits of that layout, on every platform:
+
+- **The first session after each upgrade may start without the MCP server.** `.mcp.json` names the new version's
+  directory, which does not exist until the session-start hook has downloaded that version. If Claude Code starts the server
+  before the hook finishes, the server fails to start in that session (the order is Claude Code's, and has not been
+  measured). The hook's message says when it fetched a binary: run `/mcp` and reconnect `clavity-ls`, or start a new
+  session. Before the versioned layout an upgrade kept running the previous binary until the hook replaced it; a first
+  install has always had this gap.
 
 - **The upgrade from 0.21.0 or older is a one-time break for a running server.** Those versions ran the MCP server from
   `bin/clavity-ls.exe` itself, and the first hook with the versioned layout replaces that file (with a symlink on Linux/macOS, by
