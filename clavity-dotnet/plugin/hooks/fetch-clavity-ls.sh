@@ -425,7 +425,9 @@ rm -f "$FAIL_STAMP" 2>/dev/null
 # Prune version directories older than a week, except the current one, the stamp's before and after this run, and the three NEWEST
 # by modification time (a session on an older release may outlive a hotfix: its directory must survive more than one install).
 # A process started from an old version needs its directory until it exits, so age (not "everything but current") is the rule;
-# a delete of a directory in use fails harmlessly on Windows. Install tail only: the steady state never gets here. Fail-open.
+# a delete of a directory in use fails harmlessly on Windows. On Linux and macOS it SUCCEEDS, and a clavity-ls still running from
+# that directory then fails as in issue #156: accepted (it needs a session open for over a week across three newer installs) and
+# stated in the plugin README. Install tail only: the steady state never gets here. Fail-open.
 # The stamp is read AGAIN here: _activate may have returned before reading it, and it may have moved since the start of this run.
 _st_now=''; IFS= read -r _st_now 2>/dev/null < "$STAMP"; _st_now=${_st_now%$'\r'}
 # ls -1tp marks directories with a trailing slash, so a stray FILE in versions/ cannot take one of the three slots; an empty

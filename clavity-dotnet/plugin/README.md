@@ -66,7 +66,21 @@ installed, because a running single-file `clavity-ls` re-opens its own exe by pa
 is replaced under it (issue #156); versions older than a week are pruned, except the current one, the one the version stamp names, and the three newest. The stable
 `${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe` is only an entry point to the current version (a symlink on Linux/macOS, a copy on
 Windows) for a terminal and the PATH launcher; on Windows a `clavity-ls` started from that name before an upgrade can fail once
-it next loads an assembly, so restart it after upgrading. Golden-header injection +
+it next loads an assembly, so restart it after upgrading.
+
+Two limits of that layout, on every platform:
+
+- **The upgrade from 0.21.0 or older is a one-time break for a running server.** Those versions ran the MCP server from
+  `bin/clavity-ls.exe` itself, and the first hook with the versioned layout replaces that file (with a symlink on Linux/macOS, by
+  renaming it aside on Windows). A `clavity-ls` still running from it can fail with `FileNotFoundException` the next time it
+  loads an assembly. Restart the session (or run `/mcp` and reconnect) after that upgrade; later upgrades do not touch a
+  running server's file.
+- **A server that outlives the prune loses its file on Linux and macOS.** Pruning deletes a version directory that is older
+  than a week and is not the current one, the stamped one or one of the three newest. Windows refuses to delete a file in use,
+  so nothing happens there; Linux and macOS delete it, and a `clavity-ls` still running from that directory then fails the same
+  way. It takes a session left open for more than a week across at least three newer installs. Restart that session.
+
+Golden-header injection +
 the permanent-learning loop are the optional **agy-autotrain** add-on; this core plugin works without it.
 
 > **superpowers prerequisite (auto-fire only).** The agy disciplines (agy-first / agy-capstone) AUTO-FIRE via
