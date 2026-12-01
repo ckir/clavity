@@ -38,7 +38,7 @@ Goal: first data on whether the hook and its tests run on macOS at all. Needs `p
 
     pwsh -NoProfile -c "Invoke-Pester @('scripts/tests/fetch-clavity-ls.Tests.ps1','scripts/tests/clavity-ls-launcher-lib.Tests.ps1') -Output Detailed -CI"
 
-There is no macOS baseline (nobody has run it); the Linux figures are fetch 135 passed, 0 failed, 0 skipped. Decision rule: report, per failing row, its
+There is no macOS baseline (nobody has run it); the Linux figures are fetch 157 passed, 0 failed, 0 skipped. Decision rule: report, per failing row, its
 name, the message and whether the cause is a fixture path (see Traps) or the hook. A row that fails inside `fetch-clavity-ls.sh` itself
 is the finding to quote in full.
 

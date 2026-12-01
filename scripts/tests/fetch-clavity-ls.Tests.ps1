@@ -376,7 +376,7 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
     # The version becomes a path component (versions/<VER>/), a symlink target and the asset name. A manifest value that is
     # not a plain version token is refused before any of those is built, so it can never name a directory outside versions/.
     It 'refuses a manifest version that is not a plain version token: <Bad>' -ForEach @(
-        @{ Bad = '../../evil' }, @{ Bad = '1.0/2' }, @{ Bad = '..' }, @{ Bad = '.hidden' }, @{ Bad = '1.0 0' }, @{ Bad = '1.0;x' }, @{ Bad = '1..0' }, @{ Bad = '-1.0' }
+        @{ Bad = '../../evil' }, @{ Bad = '1.0/2' }, @{ Bad = '..' }, @{ Bad = '.hidden' }, @{ Bad = '1.0 0' }, @{ Bad = '1.0;x' }, @{ Bad = '1..0' }, @{ Bad = '-1.0' }, @{ Bad = '_1.0' }, @{ Bad = '+1.0' }, @{ Bad = ' 1.0' }, @{ Bad = '1.0 ' }
     ) {
         $fx = New-Fx
         try {
@@ -391,6 +391,28 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
     }
 
     # The distractor for the row above: a prerelease and build suffix is a valid version and must still be looked up.
+    # Every release so far has a zero in its version, and a version may carry upper case and an underscore: a check that refused any
+    # of them would refuse to install the plugin at all. (The rows above use 9.9.9 and 1.2.3-rc.1+build5, which have none.)
+    It 'accepts a version token with a zero, upper case or an underscore: <V>' -ForEach @(
+        @{ V = '0.21.0' }, @{ V = '1.0.0-RC.1+SHA_5' }, @{ V = 'V1.0.0' }
+    ) {
+        $fx = New-Fx
+        try {
+            [IO.File]::WriteAllText((Join-Path $fx.PluginRoot 'plugin.json'), "{ `"name`": `"clavity`", `"version`": `"$V`" }`n")
+            (Get-Message (Invoke-Fetch $fx 'noasset')) | Should -Match ([regex]::Escape("clavity-ls-linux-x64-$V.tar.gz"))
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # The same rule in a locale that collates a-acute inside a-z (glibc en_US.UTF-8 with globasciiranges off, which BASH_ENV
+    # arranges): without LC_ALL=C in the check, such a version would pass. Where the locale is not installed this cannot fail.
+    It 'refuses a version with a letter outside ASCII, whatever the locale' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            [IO.File]::WriteAllText((Join-Path $fx.PluginRoot 'plugin.json'), "{ `"name`": `"clavity`", `"version`": `"1.0.0-$([char]0xE1)`" }`n")
+            $rc = Join-Path $fx.Root 'bashenv'; [IO.File]::WriteAllText($rc, "shopt -u globasciiranges 2>/dev/null`n")
+            (Get-Message (Invoke-Fetch $fx 'noasset' -Extra @{ BASH_ENV = $rc; LC_ALL = 'en_US.UTF-8' })) | Should -Match 'plugin manifest names an invalid version'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'accepts a version with a prerelease and a build suffix' {
         $fx = New-Fx
         try {
@@ -720,6 +742,12 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
         @{ Case = 'the record is hex but not 64 characters (a truncated write)'; Record = 'short'; Tools = $null }
         @{ Case = 'the record is hex but longer than 64 characters';             Record = 'long';  Tools = $null }
         @{ Case = 'the record matches and ends with a Windows line ending';     Record = 'crlf';  Tools = $null }
+        @{ Case = 'the record has a space before the digest';                   Record = 'padl';    Tools = $null }
+        @{ Case = 'the record has a space after the digest';                    Record = 'padr';    Tools = $null }
+        @{ Case = 'the record has a tab after the digest';                      Record = 'tab';     Tools = $null }
+        @{ Case = 'the record starts with a backslash (GNU escaped output)';    Record = 'bslash';  Tools = $null }
+        @{ Case = 'the record is 63 hex characters';                            Record = 'short63'; Tools = $null }
+        @{ Case = 'the digest is on the second line, the first being empty';    Record = 'line2';   Tools = $null }
     ) {
         $fx = New-Fx
         try {
@@ -731,6 +759,12 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
                 'wrong'   { [IO.File]::WriteAllText($rec, ('0' * 64) + "`n") }
                 'short'   { [IO.File]::WriteAllText($rec, "deadbeef`n") }
                 'long'    { [IO.File]::WriteAllText($rec, ('0' * 65) + "`n") }
+                'padl'    { [IO.File]::WriteAllText($rec, ' ' + ('0' * 64) + "`n") }
+                'padr'    { [IO.File]::WriteAllText($rec, ('0' * 64) + " `n") }
+                'tab'     { [IO.File]::WriteAllText($rec, ('0' * 64) + "`t`n") }
+                'bslash'  { [IO.File]::WriteAllText($rec, '\' + ('0' * 64) + "`n") }
+                'short63' { [IO.File]::WriteAllText($rec, ('0' * 63) + "`n") }
+                'line2'   { [IO.File]::WriteAllText($rec, "`n" + ('0' * 64) + "`n") }
                 'crlf'    { [IO.File]::WriteAllText($rec, (Get-Content -Raw -LiteralPath $rec).TrimEnd() + "`r`n") }
             }
             [IO.File]::WriteAllText($stamp, '9.9.8')
@@ -972,6 +1006,118 @@ exec /usr/bin/sha256sum "$@"
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    # --- test audit: rows for the paths the capstone rounds did not pin ---
+    # A mismatch ends the run BEFORE activation: the stable entry, the PATH launcher and the stamp stay exactly as they were, and the
+    # run prints ONE JSON object. The fixture starts with an entry that is NOT the link activation would make, no launcher, and a
+    # stale stamp, so any activation (or launcher run) shows.
+    It 'leaves the stable entry, the PATH launcher and the stamp alone when the record mismatches' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $bin = Join-Path $fx.Data 'bin'; $entry = Join-Path $bin 'clavity-ls.exe'; $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            Remove-Item -LiteralPath $entry -Force
+            [IO.File]::WriteAllText($entry, 'ENTRY-9.9.8'); Set-ShimExecutable -Path $entry
+            Remove-Item -LiteralPath $fx.Link -Force -ErrorAction SilentlyContinue
+            & chmod u+w $ver; [IO.File]::WriteAllText($ver, 'TAMPERED'); Set-ShimExecutable -Path $ver
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.8')
+            $res = Invoke-Fetch $fx 'fail' -Launcher -HomeOffPath
+            Get-Message $res | Should -Match 'is not the binary this plugin version installed'
+            (Get-Item -LiteralPath $entry -Force).LinkType | Should -BeNullOrEmpty -Because 'the entry was not re-pointed'
+            Get-Content -Raw -LiteralPath $entry | Should -BeExactly 'ENTRY-9.9.8'
+            Get-Item -LiteralPath $fx.Link -Force -ErrorAction SilentlyContinue | Should -BeNullOrEmpty -Because 'the PATH launcher did not run'
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.8'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # A run that loses the placement race touches neither the winner's binary nor the winner's record, whether the winner wrote one
+    # or not. (The loser hashed its own staged copy, so a write would put ITS digest beside the winner's binary.)
+    It 'leaves a concurrent run''s record alone when this run loses the placement race: <Case>' -ForEach @(
+        @{ Case = 'the other run recorded its binary'; Rec = ('f' * 64) }
+        @{ Case = 'the other run recorded nothing';    Rec = $null }
+    ) {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            $extra = @{ FAKE_MV_FAIL_SUFFIX = '/versions/9.9.9/clavity-ls.exe'; FAKE_MV_RACER = 'RACER'; FAKE_MV_RACER_EXEC = '1' }
+            if ($Rec) { $extra.FAKE_MV_RACER_REC = $Rec }
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra $extra) | Should -Match 'fetched'
+            $recPath = Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'
+            if ($Rec) { Get-Content -Raw -LiteralPath $recPath | Should -BeExactly "$Rec`n" } else { Test-Path -LiteralPath $recPath | Should -BeFalse }
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # An earlier binary's leftover record is REPLACED by the record of the binary this run placed (the install-path counterpart of the
+    # no-tool row above): only the real digest and the binary are left, no staging file.
+    It 'replaces a leftover record of an earlier binary with the digest of the one it placed' {
+        $fx = New-Fx
+        try {
+            $ver = Join-Path $fx.Data 'versions/9.9.9'; New-Item -ItemType Directory -Force -Path $ver | Out-Null
+            [IO.File]::WriteAllText((Join-Path $ver '.clavity-ls.sha256'), ('0' * 64) + "`n")
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            @(Get-ChildItem -LiteralPath $ver -Force | ForEach-Object Name | Sort-Object) | Should -BeExactly @('.clavity-ls.sha256', 'clavity-ls.exe')
+            $want = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $ver 'clavity-ls.exe')).Hash.ToLowerInvariant()
+            Get-Content -Raw -LiteralPath (Join-Path $ver '.clavity-ls.sha256') | Should -BeExactly "$want`n"
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # An install killed right before the record's rename leaves its staging file in the version directory. The next activation sweeps
+    # a stale one (older than ten minutes) and leaves a fresh one, which may belong to a run that is still going.
+    It 'sweeps a stale staging file of the record left by a killed install and keeps a fresh one' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_KILL_BEFORE = '.clavity-ls.sha256' } | Out-Null
+            $verDir = Join-Path $fx.Data 'versions/9.9.9'
+            $stale = @(Get-ChildItem -LiteralPath $verDir -Force | Where-Object Name -Like '.clavity-ls.new.*.sha')
+            $stale.Count | Should -Be 1 -Because 'the hook was ended before the record rename, or this row tests nothing'
+            Set-OldAge $stale[0].FullName 1
+            $fresh = Join-Path $verDir '.clavity-ls.new.99999.sha'; [IO.File]::WriteAllText($fresh, 'x')
+            Invoke-Fetch $fx 'fail' | Out-Null
+            Test-Path -LiteralPath $stale[0].FullName | Should -BeFalse -Because 'a staging file older than ten minutes is swept'
+            Test-Path -LiteralPath $fresh | Should -BeTrue -Because 'a fresh one may still be in use'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # A session of an OLDER plugin version, while a newer one is active: it checks nothing (no hashing), says nothing, and leaves the
+    # newer version's entry and stamp alone - even when this older version's own record would mismatch.
+    It 'checks nothing and says nothing when a newer version is active, even if this version''s record would mismatch' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $bin = Join-Path $fx.Data 'bin'; $entry = Join-Path $bin 'clavity-ls.exe'
+            [IO.File]::WriteAllText((Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256'), ('0' * 64) + "`n")
+            $newer = Join-Path $fx.Data 'versions/9.9.10'; New-Item -ItemType Directory -Force -Path $newer | Out-Null
+            [IO.File]::WriteAllText((Join-Path $newer 'clavity-ls.exe'), 'NEWER-BIN'); Set-ShimExecutable -Path (Join-Path $newer 'clavity-ls.exe')
+            [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.10')
+            Remove-Item -LiteralPath $entry -Force; [IO.File]::WriteAllText($entry, 'NEWER-ENTRY'); Set-ShimExecutable -Path $entry
+            $log = Join-Path $fx.Root 'sha.log'
+            Add-Shim $fx 'sha256sum' "#!/usr/bin/env bash`necho called >> `"`$FAKE_SHA_LOG`"`nexec /usr/bin/sha256sum `"`$@`"`n"
+            $res = Invoke-Fetch $fx 'fail' -Extra @{ FAKE_SHA_LOG = $log }
+            $res.StdOut | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $log | Should -BeFalse -Because 'nothing is hashed for a version that is not the active one'
+            Get-Content -Raw -LiteralPath (Join-Path $bin '.clavity-ls.version') | Should -BeExactly '9.9.10'
+            Get-Content -Raw -LiteralPath $entry | Should -BeExactly 'NEWER-ENTRY'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # Making the binary read-only is a convenience around an install that worked: a chmod that FAILS (a binary another user owns, a
+    # share that refuses it) must not stop the stable link from being published, on a fresh install or a reinstall behind a link.
+    It 'still publishes the stable link when making the binary read-only fails: <Case>' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
+        @{ Case = 'a fresh install'; Reinstall = $false }
+        @{ Case = 'a reinstall behind a waiting link'; Reinstall = $true }
+    ) {
+        $fx = New-Fx
+        try {
+            if ($Reinstall) {
+                Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+                Remove-Item -LiteralPath (Join-Path $fx.Data 'versions/9.9.9') -Recurse -Force
+            }
+            Add-Shim $fx 'chmod' "#!/usr/bin/env bash`ncase `"`$*`" in *a-w*) echo 'chmod: changing permissions: Operation not permitted' >&2; exit 1;; esac`nexec /usr/bin/chmod `"`$@`"`n"
+            $res = Invoke-Fetch $fx 'ok'
+            Get-Message $res | Should -Match 'fetched'
+            Get-Message $res | Should -Not -Match 'Could not refresh'
+            $res.StdErr | Should -Not -Match 'Operation not permitted' -Because 'the failure of the chmod is not shown'
+            (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType | Should -BeExactly 'SymbolicLink'
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe') | Should -BeExactly 'BIN'
+            Get-Content -Raw -LiteralPath (Join-Path $fx.Data 'bin/.clavity-ls.version') | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     # A tool that prints something other than a 64-character lowercase hex digest gave no digest: "cannot tell", never "differs".
     # (Mutants measured: dropping the length test on the digest survived every other row; so did dropping LC_ALL=C in _sha_of.)
     It 'activates quietly when the sha256 tool prints a digest of the wrong length (<Name>)' -ForEach @(
@@ -1117,11 +1263,14 @@ exec /usr/bin/sha256sum "$@"
 #!/usr/bin/env bash
 last="${!#}"; hasnew=0; for a in "$@"; do case "$a" in *.new.*) hasnew=1;; esac; done
 if [ -n "${FAKE_MV_FAIL_SUFFIX:-}" ] && [ "$hasnew" = 1 ] && [[ "$last" == *"$FAKE_MV_FAIL_SUFFIX" ]]; then
-  [ -n "${FAKE_MV_RACER:-}" ] && { printf '%s' "$FAKE_MV_RACER" > "$last"; [ -n "${FAKE_MV_RACER_EXEC:-}" ] && chmod +x "$last"; }
+  [ -n "${FAKE_MV_RACER:-}" ] && { printf '%s' "$FAKE_MV_RACER" > "$last"; [ -n "${FAKE_MV_RACER_EXEC:-}" ] && chmod +x "$last"; [ -n "${FAKE_MV_RACER_REC:-}" ] && printf '%s\n' "$FAKE_MV_RACER_REC" > "${last%/*}/.clavity-ls.sha256"; }
   exit 1
 fi
 if [ -n "${FAKE_MV_PROBE:-}" ] && [[ "$last" == */bin/clavity-ls.exe ]]; then
   if [ -w "$FAKE_MV_PROBE" ]; then echo writable >> "$FAKE_MV_PROBE_LOG"; else echo read-only >> "$FAKE_MV_PROBE_LOG"; fi
+fi
+if [ -n "${FAKE_MV_KILL_BEFORE:-}" ] && [[ "$last" == *"$FAKE_MV_KILL_BEFORE" ]]; then
+  kill -TERM "$PPID"; sleep 2; exit 1
 fi
 if [ -n "${FAKE_MV_KILL_AFTER:-}" ] && [[ "$last" == *"$FAKE_MV_KILL_AFTER" ]]; then
   /usr/bin/mv "$@"; kill -TERM "$PPID"; sleep 2; exit 0
