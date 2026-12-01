@@ -135,6 +135,17 @@ Goal: does the real-time scanner ever make the install's `cp` / `mv` / `[ -x ]` 
 Decision rule: 0 failures in 20 = "no interference observed in 20 runs" (quote the count and the Defender state as in W2). Any failure:
 quote the full output of that run, do NOT re-run it away, and report. This is not a timing and not proof of absence.
 
+### W5. The sha256 record when the data path is not ASCII
+Goal: the hook hashes the installed binary inside a function that sets `LC_ALL=C` (`_sha_of` and `_integrity_bad` in
+`clavity-dotnet/plugin/hooks/fetch-clavity-ls.sh`), and it opens the file by redirect (`sha256sum 2>/dev/null < "$1"`) while that is in effect.
+Nobody has measured whether Git Bash still opens a path with non-ASCII characters then. In Git Bash:
+
+    d="$TEMP/J\u00fcrgen caf\u00e9"; d=$(printf '%b' "$d"); mkdir -p "$d"; printf BIN > "$d/x"
+    f() { local LC_ALL=C; sha256sum 2>/dev/null < "$1"; echo "rc=$?"; }; f "$d/x"; sha256sum < "$d/x"
+
+Decision rule: both calls print the same digest and `rc=0`, or the first prints nothing / a non-zero `rc`. In the second case the hook
+writes no record and never reports a mismatch for such a user (it fails open); quote the output so the open can be moved out of `LC_ALL=C`.
+
 ## Not for this session
 - **macOS** (bash 3.2, BSD `find` and `ls`): `docs/handoff/macos-session.md`. Do not start it here.
 - **Closing issue #156** and **cutting v37**: the owner's. This session reports; it does not close or release.
