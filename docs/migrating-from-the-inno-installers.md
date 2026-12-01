@@ -54,8 +54,9 @@ This is the part that most affects a working setup.
 - **Old:** `clavity-ls.exe` lived in `%LOCALAPPDATA%\Programs\clavity-dotnet\`, on your PATH.
   You ran `clavity-ls start C:\path\to\your\project` from a terminal.
 - **New:** the plugin fetches the platform-matched binary on first session start into
-  `${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe`, and the plugin's MCP server launches it by that
-  fixed path. The plugin keeps a `clavity-ls` launcher on PATH on every session start (Linux/macOS
+  `${CLAUDE_PLUGIN_DATA}/versions/<version>/clavity-ls.exe`, and the plugin's MCP server launches it by that
+  versioned path (an installed version is never rewritten, because a running `clavity-ls` re-opens its own exe by
+  path). `${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe` remains as the stable entry point to the current version. The plugin keeps a `clavity-ls` launcher on PATH on every session start (Linux/macOS
   `~/.local/bin/clavity-ls`, Windows: the data dir on the user PATH), so `clavity-ls start` keeps working from a
   terminal.
   A hand-placed `clavity-ls` at `~/.local/bin` (Linux/macOS) is left alone and reported once per version; remove it

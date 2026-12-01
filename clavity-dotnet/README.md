@@ -178,7 +178,7 @@ CLAUDE_CONFIG_DIR=~/.claude-profiles/test clavity-ls start ~/path/to/your/projec
   or `clavity-ls-pid<pid>.log` when no session id is set. A directory (existing, or ending in a path separator) gets
   one file per server named the same way; any other value is the file itself, appended to; `off` (any case) writes no
   file. One JSON line per event (`ts`, `tool`, `phase`, `dur_ms`, `model`, `model_src`, `endpoint_src`, `outcome`,
-  `call`), flushed per line so a killed server keeps its last event. It never holds a prompt, a reply, or the
+  `call`, and on an unexpected `error` a message-free `detail`: exception types, file name, first stack frames), flushed per line so a killed server keeps its last event. It never holds a prompt, a reply, or the
   endpoint file's token. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
   A fault reply carries `logPath` (or `logNote` when the log is memory-only) and `callId`; an `agy_status` fault
   carries `LogPath` / `LogNote` / `CallId`; an argument refusal ends with "Logged as <callId> in <path>.". The file is

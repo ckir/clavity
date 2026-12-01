@@ -480,6 +480,9 @@ exit "${FAKE_PS_EXIT:-0}"
         $fx.Env.FAKE_PS_LOG = ((Join-Path $fx.Root 'ps.log') -replace '\\', '/')
         [IO.File]::WriteAllText((Join-Path $fx.Root 'root/plugin.json'), '{"version":"9.9.9"}')
         [IO.File]::WriteAllText((Join-Path $bin 'clavity-ls.exe'), 'BIN'); [IO.File]::WriteAllText((Join-Path $bin '.clavity-ls.version'), '9.9.9')
+        # Issue #156: "installed" also means the immutable versioned binary the MCP server runs from; the steady state is still 0 spawns.
+        $verDir = Join-Path $fx.Root 'data/versions/9.9.9'; New-Item -ItemType Directory -Force -Path $verDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $verDir 'clavity-ls.exe'), 'BIN')
         $data = Join-Path $fx.Root 'data'
         $dataPosix = "$(& (Get-GitBashOrThrow) -c 'cygpath -u "$1"' _ $data)".Trim()
         $dataPosix | Should -Match '^/' -Because 'the fixture needs the POSIX form of its data dir, or the launcher step leaves its steady state'

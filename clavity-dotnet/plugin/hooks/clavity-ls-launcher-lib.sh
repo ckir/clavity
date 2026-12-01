@@ -9,8 +9,9 @@
 # Dot-sourced by fetch-clavity-ls.sh (SessionStart) and run standalone by install.sh:
 #     bash clavity-ls-launcher-lib.sh TARGET BIN_DIR [VER]
 #
-# The plugin's MCP server launches ${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe by its full path, but a person typing
-# `clavity-ls` in a new terminal needs it on PATH. This keeps a launcher there:
+# The plugin's MCP server launches ${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe by its full path (issue #156), but a
+# person typing `clavity-ls` in a new terminal needs it on PATH. TARGET here is the STABLE entry point
+# ${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe (a symlink to the current version on Unix, a copy on Windows). This keeps a launcher there:
 #   Linux/macOS : a symlink ~/.local/bin/clavity-ls -> TARGET (the plain name; the .exe suffix is cosmetic there).
 #   Windows     : (git-bash, OSTYPE msys*/cygwin*) BIN_DIR appended to the USER PATH (HKCU) through powershell.exe.
 #                 The native name is already clavity-ls.exe, so no copy or shim.

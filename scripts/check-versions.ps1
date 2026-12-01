@@ -84,6 +84,20 @@ function Read-Version([hashtable]$src) {
             if (-not $obj.PSObject.Properties.Name.Contains('version')) { Fail "no .version key in $($src.Path)" }
             return $obj.version
         }
+        'mcpjson' {
+            # Issue #156: .mcp.json names the version in its command, ${CLAUDE_PLUGIN_DATA}/versions/<VER>/clavity-ls.exe. Parse
+            # the JSON and read exactly mcpServers.clavity-ls.command, anchored at both ends: a regex over the raw text accepted
+            # broken JSON, a command with the wrong variable prefix, and a version string sitting in any other member.
+            $p = Join-Path $RepoRoot $src.Path
+            if (-not (Test-Path $p)) { Fail "mcp json not found: $($src.Path)" }
+            try { $obj = Get-Content -Raw $p | ConvertFrom-Json }
+            catch { Fail "malformed JSON in $($src.Path): $($_.Exception.Message)" }
+            $cmd = $null
+            try { $cmd = [string]$obj.mcpServers.'clavity-ls'.command } catch { $cmd = $null }
+            $m = [regex]::Match("$cmd", '^\$\{CLAUDE_PLUGIN_DATA\}/versions/(\d+\.\d+\.\d+)/clavity-ls\.exe$')
+            if (-not $m.Success) { Fail "mcpServers.clavity-ls.command in $($src.Path) must be `${CLAUDE_PLUGIN_DATA}/versions/<x.y.z>/clavity-ls.exe (got: '$cmd')" }
+            return $m.Groups[1].Value
+        }
         'cargo' {
             $map = Get-CargoVersions $src.Path
             if (-not $map.ContainsKey($src.Crate)) { Fail "crate '$($src.Crate)' not in workspace of $($src.Path)" }
@@ -169,6 +183,7 @@ function Invoke-Coverage([hashtable]$cfg) {
         $base = Split-Path $rel -Leaf
         $isCandidate = switch -Regex ($base) {
             '^plugin\.json$'    { $true;  break }
+            '^\.mcp\.json$'    { (Get-Content -Raw (Join-Path $RepoRoot $rel)) -match '/versions/\d+\.\d+\.\d+/clavity-ls\.exe'; break }
             '\.iss$'            { $true;  break }
             '^Cargo\.lock$'     { $true;  break }
             '^uv\.lock$'        { $true;  break }
@@ -194,11 +209,13 @@ $Registry = @{
             @{ Name = 'all'; Eq = @(
                 @{ Type = 'json'; Path = 'clavity-dotnet/plugin/plugin.json' }
                 @{ Type = 'json'; Path = 'clavity-dotnet/plugin/.claude-plugin/plugin.json' }
+                @{ Type = 'mcpjson'; Path = 'clavity-dotnet/plugin/.mcp.json' }
             ) }
         )
         CoverageFiles = @(
             'clavity-dotnet/plugin/plugin.json'
             'clavity-dotnet/plugin/.claude-plugin/plugin.json'
+            'clavity-dotnet/plugin/.mcp.json'
         )
     }
     'classic' = @{
