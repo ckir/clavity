@@ -97,7 +97,8 @@ That does not stop root, which ignores file modes. So the hook also records the 
 returning to it after a downgrade. If they differ it says so and leaves the stable entry and the version stamp alone; it does not
 replace the file, because a server may still be running from it. The plugin's MCP server starts from that file regardless, so do
 not rely on its tools until this is repaired. Close every Claude Code session, delete `${CLAUDE_PLUGIN_DATA}/versions/<version>` and
-start a new session to fetch it again. The check does not run at a session start where the version stamp is already current
+start a new session to fetch it again (the hook's message names that directory in full; note it before closing the session,
+because `CLAUDE_PLUGIN_DATA` is not set in your own terminal). The check does not run at a session start where the version stamp is already current
 (that path starts no process), needs `sha256sum` or `shasum`, and skips a binary with no record (one you placed by hand).
 
 Golden-header injection +

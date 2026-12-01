@@ -718,6 +718,7 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
         @{ Case = 'the record is not a sha256';         Record = 'garbage'; Tools = $null }
         @{ Case = 'the record differs but no sha256 tool is available'; Record = 'wrong'; Tools = 'none' }
         @{ Case = 'the record is hex but not 64 characters (a truncated write)'; Record = 'short'; Tools = $null }
+        @{ Case = 'the record is hex but longer than 64 characters';             Record = 'long';  Tools = $null }
         @{ Case = 'the record matches and ends with a Windows line ending';     Record = 'crlf';  Tools = $null }
     ) {
         $fx = New-Fx
@@ -729,6 +730,7 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
                 'garbage' { [IO.File]::WriteAllText($rec, "not a hash`n") }
                 'wrong'   { [IO.File]::WriteAllText($rec, ('0' * 64) + "`n") }
                 'short'   { [IO.File]::WriteAllText($rec, "deadbeef`n") }
+                'long'    { [IO.File]::WriteAllText($rec, ('0' * 65) + "`n") }
                 'crlf'    { [IO.File]::WriteAllText($rec, (Get-Content -Raw -LiteralPath $rec).TrimEnd() + "`r`n") }
             }
             [IO.File]::WriteAllText($stamp, '9.9.8')
@@ -753,14 +755,17 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
     # --- capstone round 1 of the review folds: each row names the defect it pins ---
     # A binary the tool cannot read gives no sha256 at all. That is "cannot tell", not "differs": no report, and no raw shell
     # diagnostic on stderr either (the redirect of stderr must come before the input redirect that can fail).
-    It 'activates quietly, with nothing on stderr, when the versioned binary cannot be read to check it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+    It 'activates quietly, with nothing on stderr, when the versioned binary cannot be read to check it (<Tool>)' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
+        @{ Tool = 'sha256sum' }, @{ Tool = 'shasum' }
+    ) {
         if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: root reads a file whatever its mode, so the unreadable case cannot be made'; return }
         $fx = New-Fx
         try {
-            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $extra = @{ CLAVITY_SHA_TOOLS = $Tool }
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra $extra) | Should -Match 'fetched'
             $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'; $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
             & chmod 0111 $ver; [IO.File]::WriteAllText($stamp, '9.9.8')
-            $res = Invoke-Fetch $fx 'fail'
+            $res = Invoke-Fetch $fx 'fail' -Extra $extra
             $res.StdOut | Should -BeNullOrEmpty
             $res.StdErr | Should -BeNullOrEmpty
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
@@ -806,10 +811,11 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             Get-Message (Invoke-Fetch $fx 'fail' -Extra $extra) | Should -Match 'is not the binary this plugin version installed'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    # "Not a sha256" must mean the same in every locale. bash 3.2 (macOS) always collates bracket ranges by locale, where A-E
-    # and accented letters sort inside a-f; bash 4.3+ does too once globasciiranges is off, which BASH_ENV arranges here. Without
-    # LC_ALL=C in the check, 64 such characters pass as a record and a good binary is reported. (Where the en_US.UTF-8 locale is
-    # not installed bash falls back to C and this row cannot fail; it is not skipped, so it needs no inventory entry.)
+    # "Not a sha256" must mean the same in every locale. bash collates bracket ranges by locale before 4.3, and from 4.3 on once
+    # globasciiranges is off, which BASH_ENV arranges here; in glibc's en_US.UTF-8, A-E and accented letters then sort inside
+    # a-f (measured). Without LC_ALL=C in the check, 64 such characters pass as a record and a good binary is reported. The row
+    # can fail only where that holds: with no en_US.UTF-8 locale installed bash falls back to C, and a locale that collates by
+    # code point (reported for macOS, unmeasured) never had the defect. It is not skipped, so it needs no inventory entry.
     It 'does not take 64 characters that are not lowercase hex for a record, whatever the locale: <Name>' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
         @{ Name = 'uppercase A'; Char = 'A' }, @{ Name = 'a-acute'; Char = [string][char]0xE1 }
     ) {
@@ -821,6 +827,43 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             $rc = Join-Path $fx.Root 'bashenv'; [IO.File]::WriteAllText($rc, "shopt -u globasciiranges 2>/dev/null`n")
             (Invoke-Fetch $fx 'fail' -Extra @{ BASH_ENV = $rc; LC_ALL = 'en_US.UTF-8' }).StdOut | Should -BeNullOrEmpty
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # --- capstone round 2: the concurrency of the placement ---
+    # Another run installs the same version WHILE this one is hashing its staged copy (the tool's call on stdin is the staged
+    # copy; the shim makes the other run's binary and record appear exactly then). The other run's install must stand untouched:
+    # its binary is not renamed over (a server may run from it, and it may already be read-only) and its record is not removed.
+    It 'leaves a concurrent run''s binary and record alone when that run finishes while this one is hashing' {
+        $fx = New-Fx
+        try {
+            $ver = Join-Path $fx.Data 'versions/9.9.9'
+            Add-Shim $fx 'sha256sum' @'
+#!/usr/bin/env bash
+if [ $# -eq 0 ] && [ -n "${FAKE_SHA_RACE_DIR:-}" ] && [ ! -e "$FAKE_SHA_RACE_DIR/clavity-ls.exe" ]; then
+  /usr/bin/mkdir -p "$FAKE_SHA_RACE_DIR"; printf RACER > "$FAKE_SHA_RACE_DIR/clavity-ls.exe"; chmod +x "$FAKE_SHA_RACE_DIR/clavity-ls.exe"
+  printf '%s\n' "$FAKE_SHA_RACE_REC" > "$FAKE_SHA_RACE_DIR/.clavity-ls.sha256"
+fi
+exec /usr/bin/sha256sum "$@"
+'@
+            $rec = 'f' * 64
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_SHA_RACE_DIR = ($ver -replace '\\', '/'); FAKE_SHA_RACE_REC = $rec }) | Should -Match 'fetched'
+            Get-Content -Raw -LiteralPath (Join-Path $ver 'clavity-ls.exe') | Should -BeExactly 'RACER'
+            Get-Content -Raw -LiteralPath (Join-Path $ver '.clavity-ls.sha256') | Should -BeExactly "$rec`n"
+            @(Get-ChildItem -LiteralPath $ver -Force | ForEach-Object Name | Sort-Object) | Should -BeExactly @('.clavity-ls.sha256', 'clavity-ls.exe')
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # A run that placed the binary but found another run activating (the lock is held) leaves activation to that run. The binary
+    # it placed must still end up read-only: the other run may have made ITS copy read-only before this one renamed over it.
+    It 'makes the binary it placed read-only even when another run holds the activation lock' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        $fx = New-Fx
+        try {
+            $bin = Join-Path $fx.Data 'bin'; New-Item -ItemType Directory -Force -Path (Join-Path $bin '.stable.lock') | Out-Null
+            Invoke-Fetch $fx 'ok' | Out-Null
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN'
+            $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band $write) | Should -Be 0
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

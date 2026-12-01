@@ -462,23 +462,24 @@ chmod +x "$_bin" 2>/dev/null
 mkdir -p "$VERDIR" 2>/dev/null || { _note "cannot create $VERDIR"; exit 0; }
 _stage="$VERDIR/.clavity-ls.new.$$"
 if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null; then
+  # The sha256 of the staged file, taken BEFORE the check below: hashing reads the whole binary, and anything slow between that
+  # check and the rename is time in which a concurrent run can finish its own install and have it renamed over.
+  _sha_of "$_stage"
   # A concurrent hook (two worktrees, or startup plus resume) may have installed this version since the check at the top, and a
-  # server may already run from it: never rename over it (on Windows that would fail anyway). Already there counts as placed.
+  # server may already run from it: never rename over it (on Windows that would fail anyway). Already there counts as placed,
+  # and both the binary and its record are that run's: this one touches neither.
   if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null
+  elif ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
+    if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
+  elif [ -n "$_H" ]; then
+    # Only the run that placed the binary touches the record, and only after the rename: a kill in between leaves a binary with
+    # no record (trusted), or beside a record left by an EARLIER binary the user removed (reported once, and the report says how
+    # to repair it); never a record written for a binary that did not get its name. The rename replaces such an earlier record
+    # in one step; if the record cannot be written it is REMOVED, so it cannot outlive the binary it described. Staged under a
+    # name the stale-staging sweep already covers. Fail-open.
+    printf '%s\n' "$_H" 2>/dev/null > "$_stage.sha" && mv -f "$_stage.sha" "$SHAREC" 2>/dev/null || rm -f "$_stage.sha" "$SHAREC" 2>/dev/null
   else
-    _sha_of "$_stage"      # of the staged file, BEFORE it gets its final name: what THIS run is about to place
-    # No executable binary is here, so a record that is belongs to an EARLIER one (the user removed only the binary): remove it
-    # BEFORE the new binary gets its name, or it would sit beside a binary it does not describe - for good if this run cannot
-    # hash (no tool), and for the moment between the two renames otherwise - and a later activation would report a good install.
-    rm -f "$SHAREC" 2>/dev/null
-    if ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
-      if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
-    elif [ -n "$_H" ]; then
-      # Only the run that placed the binary records it (a run that found another's binary there has nothing to say about it),
-      # and only after the rename: a kill in between leaves a binary with no record, which is trusted, never a record for a
-      # binary that is not there. Staged under a name the stale-staging sweep already covers, then renamed. Fail-open.
-      printf '%s\n' "$_H" 2>/dev/null > "$_stage.sha" && mv -f "$_stage.sha" "$SHAREC" 2>/dev/null || rm -f "$_stage.sha" 2>/dev/null
-    fi
+    rm -f "$SHAREC" 2>/dev/null     # placed, but it could not be hashed (no tool): an earlier record would accuse a good install
   fi
 else
   rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0
@@ -490,6 +491,9 @@ _activate; _arc=$?
 case $_arc in
   1) _stable_fail; _fail_note=${msg_stable#"[clavity-ls] "} ;;
   2) _stamp_fail; _fail_note=${msg_stamp#"[clavity-ls] "} ;;
+  # Another run holds the activation lock and will publish the link. If this run's rename landed on that run's binary after it
+  # had made it read-only, the file now at VERBIN is this run's writable one: make it read-only here too (see _stable_entry).
+  4) [ "$_stable_mode" = link ] && chmod a-w "$VERBIN" 2>/dev/null ;;
 esac
 rm -f "$FAIL_STAMP" 2>/dev/null
 # Prune version directories older than a week, except the current one, the stamp's before and after this run, and the three NEWEST
