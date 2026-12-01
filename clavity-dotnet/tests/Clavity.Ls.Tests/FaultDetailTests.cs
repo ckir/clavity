@@ -44,6 +44,22 @@ public sealed class FaultDetailTests
     }
 
     [Fact]
+    public void A_very_long_file_name_is_cut_to_the_file_name_bound()
+    {
+        // The fault envelope emits this value as its own member, outside Describe's overall cap, so it needs its own.
+        var name = new string('a', 5000);
+        var got = FaultDetail.FileNameOf(new FileNotFoundException("m", name));
+        Assert.Equal(new string('a', FaultDetail.MaxFileName), got);
+    }
+
+    [Fact]
+    public void A_file_name_at_the_bound_is_kept_whole()
+    {
+        var name = new string('b', FaultDetail.MaxFileName);
+        Assert.Equal(name, FaultDetail.FileNameOf(new FileLoadException("m", name)));
+    }
+
+    [Fact]
     public void Other_exceptions_and_blank_names_have_no_file_name()
     {
         Assert.Null(FaultDetail.FileNameOf(new InvalidOperationException("x")));
