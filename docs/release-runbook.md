@@ -75,16 +75,27 @@ a healthy one is tens of KB); do not run git against the repo while the suite is
 
 The push is the irreversible step, and this is a public repository.
 
-- [ ] **Leak-check.** `docs/superpowers/*` (`.gitignore:32`) and `.clavity/` (`.gitignore:45`) are
+- [ ] **Leak-check.** `docs/superpowers/*` (`.gitignore:31`) and `.clavity/` (`.gitignore:56`) are
       ignored precisely because they hold local planning and runtime state. Both of these must return
       empty:
       ```
-      git ls-files docs/superpowers .clavity
+      git ls-files .clavity
       git log --oneline origin/main..HEAD -- docs/superpowers .clavity
       ```
-      A `git add -f` earlier in the branch's life is exactly what this catches.
+      A `git add -f` earlier in the branch's life is exactly what this catches. `docs/superpowers` is
+      checked only for commits not yet pushed: specs and plans already tracked there were published
+      deliberately (the owner ruling recorded above the `.gitignore` rules), so
+      `git ls-files docs/superpowers` is never empty. If the second command lists a commit, read the
+      file it adds for local machine paths and secrets before deciding it may ship.
 - [ ] **`just release-dry`.** The `-WhatIf` preview: computes the serial, the per-member bumps and the
-      CHANGELOG, and writes nothing. Always run this first and read the output.
+      CHANGELOG. It changes no tracked file, makes no commit and no tag, and pushes nothing. It does
+      run `git fetch --tags` and rewrite the gitignored `.clavity/release.log`. Always run this first
+      and read the output.
+
+      It previews only a release that has **not been prepared yet**. Once the `chore(release)` commit
+      exists and is un-pushed, `release.ps1` stops on that commit before it computes anything, so
+      `just release-dry` fails with "un-pushed chore(release) commit on main". In that state use
+      `just release-resume-dry`, which says what `just release-resume` would drop.
 - [ ] **Read the non-conventional-commit warning.** `scripts/lib/release-lib.ps1:190` accepts only
       `feat|fix|chore|ci|docs|refactor|test|perf|build|style|revert`. Anything else is listed as
       non-conventional, never raises the bump level (`:197`), and gets no CHANGELOG entry. The change
