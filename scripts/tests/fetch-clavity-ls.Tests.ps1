@@ -880,9 +880,14 @@ exec /usr/bin/ln "$@"
             Add-LnShim $fx
             $log = Join-Path $fx.Root 'ln.log'
             Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_LN_LOG = ($log -replace '\\', '/'); CLAVITY_STABLE_ENTRY = 'link' }) | Should -Match 'fetched'
-            # Only the links made INSIDE the plugin's bin/ (the PATH launcher's own ln into ~/.local/bin is a different link).
-            $calls = @(Get-Content -LiteralPath $log | Where-Object { ($_ -split '\s+')[-1] -match '/data/bin/' })
-            $calls.Count | Should -BeGreaterThan 0
+            # Only the links made INSIDE the plugin's bin/ (the PATH launcher's own ln into ~/.local/bin is a different link). They are
+            # picked out by NAME (anything ending clavity-ls.exe, the live name AS WELL AS its staging link, so a link made over the live
+            # name is selected and fails the loop below), not by a "/data/bin/" path fragment: the hook does not normalise
+            # CLAUDE_PLUGIN_DATA, so on a Windows runner the logged path is "C:\...\data/bin/clavity-ls.exe.new.<pid>", the backslash
+            # before "data" defeated the fragment, no call matched, and this row failed there with "greater than 0, but got 0".
+            # The launcher's link ends in plain "clavity-ls" (no .exe), so it is still excluded.
+            $calls = @(Get-Content -LiteralPath $log | Where-Object { ($_ -split '\s+')[-1] -match 'clavity-ls\.exe(\.new\.\d+)?$' })
+            $calls.Count | Should -BeGreaterThan 0 -Because "the stable entry's staging link was never made; ln.log was: $(Get-Content -Raw -LiteralPath $log)"
             foreach ($c in $calls) { $c | Should -Not -Match '(^|\s)-\w*f' -Because "ln -f/-sfn unlinks the live name first: $c" ; $c | Should -Match '\.new\.\d+$' -Because $c }
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
