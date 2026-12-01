@@ -38,6 +38,21 @@ public sealed class LsEventLogTests : IDisposable
     }
 
     [Fact]
+    public void Inside_a_call_the_detail_still_comes_after_the_call_id_as_the_last_member()
+    {
+        // The test above never opens a call, so "call" is null and omitted there; swapping the two members on LsEvent compiled
+        // (both are string?) and passed every test. McpTools.RunAsync always opens a call, so this is the real error-event shape.
+        var log = new LsEventLog(clock: () => T0);
+        var id = log.BeginCall();
+        try
+        {
+            log.Record("agy_status", "end", durMs: 3, outcome: "error", detail: "FileNotFoundException [file: Foo.dll]");
+            Assert.EndsWith($",\"call\":\"{id}\",\"detail\":\"FileNotFoundException [file: Foo.dll]\"}}", log.Snapshot()[0]);
+        }
+        finally { log.EndCall(); }
+    }
+
+    [Fact]
     public void A_line_is_one_json_object_with_exactly_the_declared_fields_and_no_nulls()
     {
         var log = new LsEventLog(clock: () => T0);

@@ -89,6 +89,32 @@ public sealed class FaultDetailTests
         Assert.Contains("level-49", d);   // the outermost is always shown
     }
 
+    // The two inner caps (MaxMessage, MaxChain) are each masked by the final MaxLength cut when a test only checks the total
+    // length, so each is pinned with a fixture that defeats the OTHER guards: the thing the cap protects (the inner file and the
+    // outer throw frame, both at the END of the line) must survive, which only the cap under test can arrange.
+    [Fact]
+    public void A_long_message_is_cut_per_exception_so_the_inner_file_and_the_outer_frame_survive()
+    {
+        var inner = new FileNotFoundException("inner msg", "Deep.dll");
+        var d = FaultDetail.Describe(Thrown(() => new InvalidOperationException(new string('A', 2000), inner)));
+        Assert.DoesNotContain(new string('A', 301), d);   // MaxMessage = 300 per exception
+        Assert.Contains(new string('A', 300), d);
+        Assert.Contains("Deep.dll", d);                   // the inner cause is still reached ...
+        Assert.Contains(nameof(FaultDetailTests), d);     // ... and so is the outermost frame, after it
+    }
+
+    [Fact]
+    public void The_chain_is_cut_at_four_exceptions_so_the_outer_frame_survives()
+    {
+        Exception e = new InvalidOperationException("level-0");
+        for (var i = 1; i < 50; i++) e = new InvalidOperationException("level-" + i, e);
+        var d = FaultDetail.Describe(Thrown(() => e));
+        Assert.Contains("level-49", d);                   // the outermost
+        Assert.Contains("level-46", d);                   // MaxChain = 4: the outermost plus three inner causes
+        Assert.DoesNotContain("level-45", d);
+        Assert.Contains(nameof(FaultDetailTests), d);     // the frames come after the chain, so a longer chain would push them past MaxLength
+    }
+
     [Fact]
     public void An_exception_that_was_never_thrown_has_no_stack_and_still_describes()
     {

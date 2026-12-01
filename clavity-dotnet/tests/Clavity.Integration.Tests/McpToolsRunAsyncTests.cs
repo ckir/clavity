@@ -88,6 +88,17 @@ public class McpToolsRunAsyncTests
     }
 
     [Fact]
+    public async Task A_file_error_appends_fileName_then_detail_after_every_existing_member_in_order()
+    {
+        // The test above uses an IOException (no file name), so it never saw fileName's position; fileName moved into the body
+        // or placed after detail left every test green while breaking "existing members keep their order, new ones are appended".
+        var json = await McpTools.RunAsync<object>("agy_status", new LsEventLog(), () =>
+            throw new FileNotFoundException("", "Grpc.Net.Client.dll"));
+        var names = JsonDocument.Parse(json).RootElement.EnumerateObject().Select(p => p.Name).ToArray();
+        Assert.Equal(new[] { "status", "exception", "message", "recentEvents", "logNote", "callId", "fileName", "detail" }, names);
+    }
+
+    [Fact]
     public void An_error_without_a_file_has_a_detail_but_no_fileName_member()
     {
         var root = Run(new InvalidOperationException("no models"));

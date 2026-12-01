@@ -84,6 +84,39 @@ Describe 'check-versions.ps1 reads the version out of .mcp.json (issue #156)' {
             $res.Out | Should -Not -Match 'cannot be retrieved'
         } finally { Remove-TestPath $r }
     }
+    It 'FAILS on a command that carries text before or after an otherwise valid versioned path (the match is anchored at both ends)' {
+        # The valid shape is the only thing the other rows feed it. A prefix ("env ...") or a suffix ("... --mcp", flags that belong
+        # in args) around the SAME valid path is the near-miss an unanchored pattern would accept.
+        foreach ($cmd in 'env ${CLAUDE_PLUGIN_DATA}/versions/0.21.0/clavity-ls.exe', '${CLAUDE_PLUGIN_DATA}/versions/0.21.0/clavity-ls.exe --mcp') {
+            $r = New-Tree
+            try {
+                Set-Mcp $r $cmd
+                $res = Invoke-Script $r 'check-versions.ps1' @('dotnet')
+                $res.Exit | Should -Not -Be 0 -Because "a command of '$cmd' is not a path the hook installed"
+                $res.Out | Should -Match 'must be'
+            } finally { Remove-TestPath $r }
+        }
+    }
+    It '-Coverage flags a tracked .mcp.json that names a versioned clavity-ls path but is not registered, and ignores one that names none' {
+        # Line-186's candidate test is what makes a SECOND version-bearing .mcp.json a failure instead of silent drift at the next
+        # release. Deleting it made every .mcp.json a non-candidate, and the real tree (all registered) still passed -Coverage.
+        $r = New-Tree
+        try {
+            & git -C $r init -q 2>&1 | Out-Null
+            $extra = Join-Path $r 'clavity-dotnet/extra'
+            New-Item -ItemType Directory -Force -Path $extra | Out-Null
+            $extraMcp = Join-Path $extra '.mcp.json'
+            [IO.File]::WriteAllText($extraMcp, '{ "mcpServers": { "x": { "command": "${CLAUDE_PLUGIN_DATA}/versions/0.21.0/clavity-ls.exe" } } }' + "`n")
+            & git -C $r add -A 2>&1 | Out-Null
+            $res = Invoke-Script $r 'check-versions.ps1' @('dotnet', '-Coverage')
+            $res.Exit | Should -Not -Be 0 -Because $res.Out
+            $res.Out | Should -Match 'clavity-dotnet/extra/\.mcp\.json'
+            # The distractor: the same file name, naming no versioned path, is not a version-bearing file.
+            [IO.File]::WriteAllText($extraMcp, '{ "mcpServers": { "x": { "command": "${CLAUDE_PLUGIN_DATA}/bin/clavity-ls.exe" } } }' + "`n")
+            $res = Invoke-Script $r 'check-versions.ps1' @('dotnet', '-Coverage')
+            $res.Exit | Should -Be 0 -Because $res.Out
+        } finally { Remove-TestPath $r }
+    }
 }
 
 Describe 'bump-version.ps1 stamps .mcp.json (issue #156)' {
