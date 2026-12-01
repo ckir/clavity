@@ -878,7 +878,9 @@ exec /usr/bin/sha256sum "$@"
     # what the repair the mismatch message asks for leaves behind. The link resolves again the moment the new binary gets its
     # name, and with a current stamp no later run will pass through activation, so the binary must be read-only BEFORE that
     # rename: a hook killed right after it (here, by the shim) must not leave a writable binary behind a live link for good.
-    It 'places the binary read-only from the start when a stable link is already waiting for it' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+    It 'when a stable link is already waiting, the binary is placed <Want> from the start under the <Mode> strategy' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
+        @{ Mode = 'link'; Want = 'read-only' }, @{ Mode = 'copy'; Want = 'writable' }
+    ) {
         $fx = New-Fx
         try {
             Add-MvShim $fx
@@ -886,30 +888,31 @@ exec /usr/bin/sha256sum "$@"
             $verDir = Join-Path $fx.Data 'versions/9.9.9'; $ver = Join-Path $verDir 'clavity-ls.exe'
             (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType | Should -BeExactly 'SymbolicLink'
             Remove-Item -LiteralPath $verDir -Recurse -Force
-            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_KILL_AFTER = '/versions/9.9.9/clavity-ls.exe' } | Out-Null
+            Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_KILL_AFTER = '/versions/9.9.9/clavity-ls.exe'; CLAVITY_STABLE_ENTRY = $Mode } | Out-Null
             Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN' -Because 'the shim let the rename happen before it ended the hook'
             Test-Path -LiteralPath (Join-Path $verDir '.clavity-ls.sha256') | Should -BeFalse -Because 'the hook was ended before it wrote the record, or this row is not testing the gap'
             $mode = (Get-Item -LiteralPath $ver).UnixFileMode
             $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
-            ($mode -band $write) | Should -Be 0
             ($mode -band [IO.UnixFileMode]::UserExecute) | Should -Not -Be 0
+            if ($Want -eq 'read-only') { ($mode -band $write) | Should -Be 0 } else { ($mode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0 }
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     # --- capstone round 4: what the steady state would otherwise leave for good ---
     # A WRITABLE binary behind a live stable link under a current stamp can still come about (the binary placed by hand after
     # its directory was removed while link and stamp stayed; a concurrent first install renamed over and then killed). Every
-    # later run takes the steady-state exit, so that is where it is made read-only. The test for it is a builtin: a healthy
-    # install costs no process (hook-spawn-budget pins that), and root, for whom every file is writable, is left out.
+    # later run takes the steady-state exit, so that is where it is made read-only. The tests for it are builtins: a healthy
+    # link install starts no process (the chmod-counting row below pins that; hook-spawn-budget runs on Windows under the copy
+    # strategy and never reaches this arm), and root, for whom every file is writable, is left out.
     It 'makes a writable versioned binary behind the stable link read-only on the steady-state path' -Tag 'LinuxOnly' -Skip:($IsWindows) {
         if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: every file is writable to root, so the hook leaves root out of this repair'; return }
         $fx = New-Fx
         try {
             Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
             $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
-            (Get-Item -LiteralPath $ver).IsReadOnly = $false
+            & chmod 0775 $ver      # writable for owner AND group: removing only the owner's bit must not satisfy the row
             $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
-            ((Get-Item -LiteralPath $ver).UnixFileMode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0 -Because 'the fixture must start writable'
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band $write) | Should -Be ([IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite) -Because 'the fixture must start writable for owner and group'
             $log = Join-Path $fx.Root 'curl.log'
             $res = Invoke-Fetch $fx 'fail' -Extra @{ FAKE_LOG = $log }
             $res.StdOut | Should -BeNullOrEmpty -Because 'the steady state says nothing'
@@ -922,16 +925,50 @@ exec /usr/bin/sha256sum "$@"
     }
     # The distractors: where no link reaches the binary there is nothing to protect, and the mode is left alone.
     It 'leaves a writable versioned binary alone on the steady-state path when <Case>' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
-        @{ Case = 'the strategy is copy'; Mode = 'copy' }
-        @{ Case = 'the stable entry is a regular file although the strategy is link'; Mode = 'link' }
+        @{ Case = 'the strategy is copy and the entry is a copy';                              Setup = 'copy';      Extra = @{ CLAVITY_STABLE_ENTRY = 'copy' } }
+        @{ Case = 'the strategy is copy although a symlink sits at the stable name';           Setup = 'link';      Extra = @{ CLAVITY_STABLE_ENTRY = 'copy' } }
+        @{ Case = 'the stable entry is a regular file although the strategy is link';          Setup = 'installed'; Extra = @{ CLAVITY_STABLE_ENTRY = 'link' } }
+        @{ Case = 'the hook runs as root (EUID 0), to whom every file is writable';            Setup = 'link';      Extra = @{ EUID = '0' } }
     ) {
         $fx = New-Fx
         try {
-            if ($Mode -eq 'copy') { Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched' } else { Set-Installed $fx }
-            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
-            (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType | Should -BeNullOrEmpty
-            (Invoke-Fetch $fx 'fail' -Extra @{ CLAVITY_STABLE_ENTRY = $Mode }).StdOut | Should -BeNullOrEmpty
+            switch ($Setup) {
+                'copy'      { Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched' }
+                'link'      { Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched' }
+                'installed' { Set-Installed $fx }
+            }
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'; & chmod 0775 $ver
+            $isLink = (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType -eq 'SymbolicLink'
+            $isLink | Should -Be ($Setup -eq 'link') -Because 'the case is about exactly this shape of stable entry'
+            (Invoke-Fetch $fx 'fail' -Extra $Extra).StdOut | Should -BeNullOrEmpty
             ((Get-Item -LiteralPath $ver).UnixFileMode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # A HEALTHY link install: the steady state must start no chmod at all (the test for a writable binary is a builtin). The
+    # shim records every chmod the hook runs; the install itself runs some, so the log is cleared before the steady-state run.
+    It 'starts no chmod on the steady-state path of a healthy link install' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: every file is writable to root, so the hook leaves root out of this repair'; return }
+        $fx = New-Fx
+        try {
+            $log = Join-Path $fx.Root 'chmod.log'
+            Add-Shim $fx 'chmod' "#!/usr/bin/env bash`nprintf '%s\n' `"`$*`" >> `"`$FAKE_CHMOD_LOG`"`nexec /usr/bin/chmod `"`$@`"`n"
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_CHMOD_LOG = $log }) | Should -Match 'fetched'
+            Get-Content -Raw -LiteralPath $log | Should -Match 'a-w' -Because 'the shim must be the chmod the hook runs, or an empty log below proves nothing'
+            Remove-Item -LiteralPath $log -Force
+            (Invoke-Fetch $fx 'fail' -Extra @{ FAKE_CHMOD_LOG = $log }).StdOut | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $log | Should -BeFalse -Because 'a read-only binary behind the link needs nothing done to it'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # The read-only step in _stable_entry must come BEFORE the rename that publishes the link: the shim reports, at that very
+    # rename, whether the versioned binary is still writable.
+    It 'has made the versioned binary read-only by the time the stable link is renamed into place' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: every file is writable to root, so the probe would always say writable'; return }
+        $fx = New-Fx
+        try {
+            Add-MvShim $fx
+            $log = Join-Path $fx.Root 'mode.log'; $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ FAKE_MV_PROBE = ($ver -replace '\\', '/'); FAKE_MV_PROBE_LOG = $log }) | Should -Match 'fetched'
+            (Get-Content -Raw -LiteralPath $log).Trim() | Should -BeExactly 'read-only'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -1082,6 +1119,9 @@ last="${!#}"; hasnew=0; for a in "$@"; do case "$a" in *.new.*) hasnew=1;; esac;
 if [ -n "${FAKE_MV_FAIL_SUFFIX:-}" ] && [ "$hasnew" = 1 ] && [[ "$last" == *"$FAKE_MV_FAIL_SUFFIX" ]]; then
   [ -n "${FAKE_MV_RACER:-}" ] && { printf '%s' "$FAKE_MV_RACER" > "$last"; [ -n "${FAKE_MV_RACER_EXEC:-}" ] && chmod +x "$last"; }
   exit 1
+fi
+if [ -n "${FAKE_MV_PROBE:-}" ] && [[ "$last" == */bin/clavity-ls.exe ]]; then
+  if [ -w "$FAKE_MV_PROBE" ]; then echo writable >> "$FAKE_MV_PROBE_LOG"; else echo read-only >> "$FAKE_MV_PROBE_LOG"; fi
 fi
 if [ -n "${FAKE_MV_KILL_AFTER:-}" ] && [[ "$last" == *"$FAKE_MV_KILL_AFTER" ]]; then
   /usr/bin/mv "$@"; kill -TERM "$PPID"; sleep 2; exit 0

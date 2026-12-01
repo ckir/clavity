@@ -134,7 +134,7 @@ if [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER"
   # A WRITABLE binary behind the stable link is the one thing this exit must not leave as it is: every later run comes out
   # here too, so nothing else would ever make it read-only (see _stable_entry for why it must be). It can come about when the
   # binary was placed by hand after its directory was removed while link and stamp stayed, or when a concurrent first install
-  # renamed over it and was killed before its own chmod. All three tests are builtins, so a healthy install still starts no
+  # renamed over it and was killed before its own chmod. All four tests are builtins, so a healthy install still starts no
   # process; the chmod runs once, on the damaged one. Not for root, to whom every file is writable (the test would be true at
   # every start and the chmod would change nothing that matters to root). On a filesystem that ignores modes it repeats.
   if [ "$_stable_mode" = link ] && [ -L "$TARGET" ] && [ -w "$VERBIN" ] && [ "${EUID:-0}" != 0 ]; then chmod a-w "$VERBIN" 2>/dev/null; fi
