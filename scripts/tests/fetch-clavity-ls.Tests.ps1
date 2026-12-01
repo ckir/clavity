@@ -373,6 +373,32 @@ Describe 'fetch-clavity-ls.sh tells the user what happened' {
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    # The version becomes a path component (versions/<VER>/), a symlink target and the asset name. A manifest value that is
+    # not a plain version token is refused before any of those is built, so it can never name a directory outside versions/.
+    It 'refuses a manifest version that is not a plain version token: <Bad>' -ForEach @(
+        @{ Bad = '../../evil' }, @{ Bad = '1.0/2' }, @{ Bad = '..' }, @{ Bad = '.hidden' }, @{ Bad = '1.0 0' }, @{ Bad = '1.0;x' }, @{ Bad = '1..0' }, @{ Bad = '-1.0' }
+    ) {
+        $fx = New-Fx
+        try {
+            [IO.File]::WriteAllText((Join-Path $fx.PluginRoot 'plugin.json'), "{ `"name`": `"clavity`", `"version`": `"$Bad`" }`n")
+            $log = Join-Path $fx.Root 'curl.log'
+            $msg = Get-Message (Invoke-Fetch $fx 'noasset' -Extra @{ FAKE_LOG = $log })
+            $msg | Should -Match 'plugin manifest names an invalid version'
+            # Refused before the network and before any directory is made for it.
+            Test-Path -LiteralPath $log | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $fx.Data 'versions') | Should -BeFalse
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # The distractor for the row above: a prerelease and build suffix is a valid version and must still be looked up.
+    It 'accepts a version with a prerelease and a build suffix' {
+        $fx = New-Fx
+        try {
+            [IO.File]::WriteAllText((Join-Path $fx.PluginRoot 'plugin.json'), "{ `"name`": `"clavity`", `"version`": `"1.2.3-rc.1+build5`" }`n")
+            (Get-Message (Invoke-Fetch $fx 'noasset')) | Should -Match ([regex]::Escape('clavity-ls-linux-x64-1.2.3-rc.1+build5.tar.gz'))
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'fetches again when the stamp names a DIFFERENT version, and stays quiet when the stamp has a trailing newline' {
         $fx = New-Fx
         try {

@@ -91,6 +91,15 @@ if [ -f "$ROOT/plugin.json" ]; then
   done 2>/dev/null < "$ROOT/plugin.json"
 fi
 [ -n "$VER" ] || { _note "could not read plugin version"; exit 0; }
+# VER becomes a path component (versions/$VER), the stable link's target and part of the asset name, so it must be a plain
+# version token: letters, digits and . _ + - only, starting with a letter or digit, and no "..". Anything else (a slash, a
+# space, a leading dot) is refused before a path is built from it. Builtins only; LC_ALL=C makes the ranges ASCII.
+_ver_ok() {
+  local LC_ALL=C
+  case "$1" in [!0-9A-Za-z]*|*[!0-9A-Za-z._+-]*|*..*) return 1 ;; esac
+  return 0
+}
+_ver_ok "$VER" || { VER=""; _note "plugin manifest names an invalid version"; exit 0; }
 VERDIR="$DATA/versions/$VER"
 VERBIN="$VERDIR/clavity-ls.exe"
 
