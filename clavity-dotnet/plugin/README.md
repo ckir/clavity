@@ -90,7 +90,8 @@ Three limits of that layout, on every platform:
 On Linux and macOS the installed binary is made read-only before the stable entry links to it. Plugin versions up to 0.21.0 place
 their download by copying onto `bin/clavity-ls.exe`, which would otherwise write through that link into the newer version's
 directory (after a downgrade, for example); with a read-only target the copy replaces the link instead, and the next session on the
-newer version points it back.
+newer version points it back. A binary found writable behind that link at a later session start (placed by hand, for example)
+is made read-only then.
 
 That does not stop root, which ignores file modes. So the hook also records the sha256 of each binary it installs
 (`versions/<version>/.clavity-ls.sha256`) and compares it whenever it is about to activate that version again, for example on

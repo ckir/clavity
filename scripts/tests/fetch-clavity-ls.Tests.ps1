@@ -896,6 +896,45 @@ exec /usr/bin/sha256sum "$@"
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    # --- capstone round 4: what the steady state would otherwise leave for good ---
+    # A WRITABLE binary behind a live stable link under a current stamp can still come about (the binary placed by hand after
+    # its directory was removed while link and stamp stayed; a concurrent first install renamed over and then killed). Every
+    # later run takes the steady-state exit, so that is where it is made read-only. The test for it is a builtin: a healthy
+    # install costs no process (hook-spawn-budget pins that), and root, for whom every file is writable, is left out.
+    It 'makes a writable versioned binary behind the stable link read-only on the steady-state path' -Tag 'LinuxOnly' -Skip:($IsWindows) {
+        if ((& id -u) -eq '0') { Set-ItResult -Skipped -Because 'APPROVED:NotAsRoot: every file is writable to root, so the hook leaves root out of this repair'; return }
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            (Get-Item -LiteralPath $ver).IsReadOnly = $false
+            $write = [IO.UnixFileMode]::UserWrite -bor [IO.UnixFileMode]::GroupWrite -bor [IO.UnixFileMode]::OtherWrite
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0 -Because 'the fixture must start writable'
+            $log = Join-Path $fx.Root 'curl.log'
+            $res = Invoke-Fetch $fx 'fail' -Extra @{ FAKE_LOG = $log }
+            $res.StdOut | Should -BeNullOrEmpty -Because 'the steady state says nothing'
+            Test-Path -LiteralPath $log | Should -BeFalse -Because 'this is the steady-state exit, not a fetch'
+            $mode = (Get-Item -LiteralPath $ver).UnixFileMode
+            ($mode -band $write) | Should -Be 0
+            ($mode -band [IO.UnixFileMode]::UserExecute) | Should -Not -Be 0
+            Get-Content -Raw -LiteralPath $ver | Should -BeExactly 'BIN'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # The distractors: where no link reaches the binary there is nothing to protect, and the mode is left alone.
+    It 'leaves a writable versioned binary alone on the steady-state path when <Case>' -Tag 'LinuxOnly' -Skip:($IsWindows) -ForEach @(
+        @{ Case = 'the strategy is copy'; Mode = 'copy' }
+        @{ Case = 'the stable entry is a regular file although the strategy is link'; Mode = 'link' }
+    ) {
+        $fx = New-Fx
+        try {
+            if ($Mode -eq 'copy') { Get-Message (Invoke-Fetch $fx 'ok' -Extra @{ CLAVITY_STABLE_ENTRY = 'copy' }) | Should -Match 'fetched' } else { Set-Installed $fx }
+            $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
+            (Get-Item -LiteralPath (Join-Path $fx.Data 'bin/clavity-ls.exe')).LinkType | Should -BeNullOrEmpty
+            (Invoke-Fetch $fx 'fail' -Extra @{ CLAVITY_STABLE_ENTRY = $Mode }).StdOut | Should -BeNullOrEmpty
+            ((Get-Item -LiteralPath $ver).UnixFileMode -band [IO.UnixFileMode]::UserWrite) | Should -Not -Be 0
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     # A tool that prints something other than a 64-character lowercase hex digest gave no digest: "cannot tell", never "differs".
     # (Mutants measured: dropping the length test on the digest survived every other row; so did dropping LC_ALL=C in _sha_of.)
     It 'activates quietly when the sha256 tool prints a digest of the wrong length (<Name>)' -ForEach @(

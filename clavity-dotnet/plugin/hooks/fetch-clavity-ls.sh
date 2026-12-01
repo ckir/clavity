@@ -127,7 +127,19 @@ esac
 _st=''
 IFS= read -r _st 2>/dev/null < "$STAMP"
 _st=${_st%$'\r'}    # a stamp edited on Windows (Notepad, Set-Content) ends in CR LF; read strips only the LF
-if [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
+# The stable-entry strategy (see the block comment below): link, or copy on Windows; CLAVITY_STABLE_ENTRY is the test seam.
+_stable_mode=${CLAVITY_STABLE_ENTRY:-}
+if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
+if [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then
+  # A WRITABLE binary behind the stable link is the one thing this exit must not leave as it is: every later run comes out
+  # here too, so nothing else would ever make it read-only (see _stable_entry for why it must be). It can come about when the
+  # binary was placed by hand after its directory was removed while link and stamp stayed, or when a concurrent first install
+  # renamed over it and was killed before its own chmod. All three tests are builtins, so a healthy install still starts no
+  # process; the chmod runs once, on the damaged one. Not for root, to whom every file is writable (the test would be true at
+  # every start and the chmod would change nothing that matters to root). On a filesystem that ignores modes it repeats.
+  if [ "$_stable_mode" = link ] && [ -L "$TARGET" ] && [ -w "$VERBIN" ] && [ "${EUID:-0}" != 0 ]; then chmod a-w "$VERBIN" 2>/dev/null; fi
+  _launcher; exit 0
+fi
 
 # Point the stable entry (TARGET) at the installed versioned binary WITHOUT overwriting a file a running process may be using.
 #   link (Unix; default where the platform makes real symlinks): a relative symlink, staged under a temporary name and RENAMED over
@@ -150,8 +162,7 @@ _stable_fail() {
 _stamp_fail() {
   msg_stamp="[clavity-ls] Could not record version $VER in $STAMP; the plugin's MCP server runs from $VERBIN and is unaffected, and the next session checks again."
 }
-_stable_mode=${CLAVITY_STABLE_ENTRY:-}
-if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
+# (_stable_mode is set above the steady-state check, which needs it.)
 
 # _epoch sets _E with the bash builtin (no process: hook-spawn-budget.Rows.ps1 pins this hook's process counts, and a process is
 # costly under Git Bash on Windows); bash 3.2 (macOS) has no %(...)T, so it falls back to date +%s.

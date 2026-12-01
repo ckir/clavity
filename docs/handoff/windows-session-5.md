@@ -60,7 +60,7 @@ Goal: confirm the CI-runner figures above on the owner's machine. From the repo 
 
     pwsh -NoProfile -c "Invoke-Pester @('scripts/tests/fetch-clavity-ls.Tests.ps1','scripts/tests/check-versions-mcpjson.Tests.ps1','scripts/tests/clavity-ls-launcher-lib.Tests.ps1','scripts/tests/hook-spawn-budget.Tests.ps1') -Output Detailed -CI"
 
-Decision rule (fixed now): 0 Failed; Skipped counts equal the baseline (fetch 31, launcher 5, the other two 0); these two Windows
+Decision rule (fixed now): 0 Failed; Skipped counts equal the baseline (fetch 34, launcher 5, the other two 0); these two Windows
 steady-state rows PASS (not Skipped): `fetch-clavity-ls.sh: binary installed, stamp matches (steady state)` in
 `hook-spawn-budget.Rows.ps1` and `windows steady state spawns zero processes` in `clavity-ls-launcher-lib.Tests.ps1`.
 Quote the `Tests Passed: N, Failed: 0, Skipped: M` line per suite. Then CHECK the inventory (this runs every suite, about 12 minutes
