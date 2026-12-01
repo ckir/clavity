@@ -694,7 +694,9 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             $bin = Join-Path $fx.Data 'bin'; $stamp = Join-Path $bin '.clavity-ls.version'
             $ver = Join-Path $fx.Data 'versions/9.9.9/clavity-ls.exe'
             # What root's copy through the link leaves behind: other content in the versioned file, an older version in the stamp.
-            if (-not $IsWindows) { & chmod u+w $ver }
+            # The hook made it read-only (on a Windows host too: the fixture runs the hook as linux-gnu, so it takes the link
+            # strategy, and Git Bash maps chmod a-w to the read-only attribute). Root needs no such step; the test does.
+            (Get-Item -LiteralPath $ver).IsReadOnly = $false
             [IO.File]::WriteAllText($ver, 'OLD-9.9.8'); [IO.File]::WriteAllText($stamp, '9.9.8')
             $log = Join-Path $fx.Root 'curl.log'
             $msg = Get-Message (Invoke-Fetch $fx 'fail' -Extra @{ FAKE_LOG = $log })
