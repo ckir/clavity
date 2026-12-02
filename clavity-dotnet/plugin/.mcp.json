@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "clavity-ls": {
-      "command": "${CLAUDE_PLUGIN_DATA}/versions/0.21.0/clavity-ls.exe",
+      "command": "${CLAUDE_PLUGIN_DATA}/versions/0.21.1/clavity-ls.exe",
       "args": ["--mcp"],
       "env": {
         "CLAVITY_AGY_IDLE_MAX_SECONDS": "1800",

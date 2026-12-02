@@ -1,4 +1,25 @@
 # dotnet changelog
+## 0.21.1 - 2026-12-02
+
+### Fixes
+- fix(plugin): make a writable binary behind the stable link read-only on the steady-state path (issue #156)
+- fix(plugin): fold capstone round 3 for the issue #156 review folds
+- fix(plugin): fold capstone round 2 for the issue #156 review folds
+- fix(plugin): fold capstone round 1 for the issue #156 review folds
+- fix(plugin): record the sha256 of an installed binary and report a mismatch before activating it (issue #156)
+- fix(plugin): make the installed binary read-only before the stable entry links to it (issue #156)
+- fix(plugin): refuse a manifest version that is not a plain version token (issue #156)
+- fix(ls): cap the file name a fault names at 300 characters (issue #156)
+- fix(plugin): fold capstone round 4 for issue #156
+- fix(plugin): fold capstone round 3 for issue #156
+- fix(plugin): fold capstone round 2 for issue #156
+- fix(plugin): put the stderr redirect before the target in _stamp_write (issue #156)
+- fix(plugin): fold the capstone design consult on the round-1 fold (issue #156)
+- fix(plugin): fold capstone round 1 for issue #156
+- fix(plugin): harden the versioned install against a concurrent hook and a stale stable entry (issue #156)
+- fix(plugin): install each clavity-ls version into its own directory (issue #156)
+- fix(ls): name the cause of an unexpected tool error (issue #156)
+
 ## 0.21.0 - 2026-11-29
 
 ### Features
