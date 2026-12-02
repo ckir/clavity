@@ -1,16 +1,16 @@
 # Test count
 
-**4,463 tests passed** for commit [`5098a45ec5f99227682f545a6f1a2b9889f7eb64`](https://github.com/ckir/clavity/commit/5098a45ec5f99227682f545a6f1a2b9889f7eb64) (2026-12-01).
+**4,510 tests passed** for commit [`ddbaf6351bcb165247a478c0a8e11871054be544`](https://github.com/ckir/clavity/commit/ddbaf6351bcb165247a478c0a8e11871054be544) (2026-12-02).
 
-Counted by [workflow run 46667256595](https://github.com/ckir/clavity/actions/runs/46667256595). Workflow status: [![test-count](https://github.com/ckir/clavity/actions/workflows/test-count.yml/badge.svg?branch=main)](https://github.com/ckir/clavity/actions/workflows/test-count.yml)
+Counted by [workflow run 46807844002](https://github.com/ckir/clavity/actions/runs/46807844002). Workflow status: [![test-count](https://github.com/ckir/clavity/actions/workflows/test-count.yml/badge.svg?branch=main)](https://github.com/ckir/clavity/actions/workflows/test-count.yml)
 
 | Label | Passed | Skipped | Lane | Conditions | Command |
 |---|---:|---:|---|---|---|
-| .NET Clavity.Ls.Tests | 956 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Ls.Tests` |
+| .NET Clavity.Ls.Tests | 961 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Ls.Tests` |
 | .NET Clavity.Integration.Tests | 254 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Integration.Tests` |
 | Rust (cargo) | 123 | 0 | ubuntu-latest | - | `cd clavity-classic; cargo test --all --features test-fakes` |
 | Python bridge (pytest) | 38 | 0 | ubuntu-latest | - | `cd clavity-classic; uv run --project agy-mcp-bridge --frozen pytest agy-mcp-bridge/test_agy_bus.py agy-mcp-bridge/test_agy_tmux.py agy-mcp-bridge/tests/test_mcp_wiring.py agy-mcp-bridge/tests/test_secret_scrub.py` |
-| Pester scripts/tests | 2,929 | 49 | windows-latest | elevated Windows account (NotAsRoot rows skip); ripgrep, lefthook, yq, ast-grep, jq, Pester 6 installed | `pwsh -NoProfile -File scripts/run-pester-parallel.ps1 -Directory scripts/tests -SkipInventory scripts/tests/_skip-inventory.md -MinTests 100 -RequireSuite test-suite-registration` |
+| Pester scripts/tests | 2,971 | 75 | windows-latest | elevated Windows account (NotAsRoot rows skip); ripgrep, lefthook, yq, ast-grep, jq, Pester 6 installed | `pwsh -NoProfile -File scripts/run-pester-parallel.ps1 -Directory scripts/tests -SkipInventory scripts/tests/_skip-inventory.md -MinTests 100 -RequireSuite test-suite-registration` |
 | Pester clavity-install | 12 | 0 | windows-latest | Pester 6 | `Invoke-Pester clavity-dotnet/install/clavity-install.Tests.ps1` |
 | Bash verify-gate fixtures | 15 | 0 | windows-latest | Git Bash; a host with clavity (classic) on PATH skips one case | `bash agy-autotrain/verify/testdata/run-hook-tests.sh` |
 | Node review-relay extension | 5 | 0 | windows-latest | Node 22 | `cd review-relay/extension/test; npm ci; npm test` |
