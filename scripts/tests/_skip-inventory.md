@@ -301,7 +301,6 @@ The last three are conditional, listed in `### conditional`. A listed line is do
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).prunes version directories older than a week but keeps the current and the previous one | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).records and checks with shasum when sha256sum is not available | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).records nothing when the sha256 tool prints 64 characters that are not lowercase hex, whatever the locale | LinuxOnly | - |
-| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).refuses a version with a letter outside ASCII, whatever the locale | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).releases the lock when the hook is TERMinated while holding it | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).releases the reclaim marker BEFORE the download directory when the hook is TERMinated in the middle of a reclaim | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh never replaces a binary a running server may be using (issue #156).removes its download directory on a clean install, on a sha256 mismatch and when TERMinated | LinuxOnly | - |
@@ -320,6 +319,7 @@ The last three are conditional, listed in `### conditional`. A listed line is do
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.after a successful fetch, the launcher exists | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.on the stamp-current path, creates the launcher and stays silent when ~/.local/bin is on PATH | LinuxOnly | - |
 | fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.on the stamp-current path, says NOT on PATH once when ~/.local/bin is off PATH | LinuxOnly | - |
+| fetch-clavity-ls.Tests.ps1 | fetch-clavity-ls.sh tells the user what happened.refuses a version with a letter outside ASCII, whatever the locale | LinuxOnly | - |
 | install-sh.Tests.ps1 | install.sh.--no-launcher writes .no-launcher and exits 3 naming the marker; --launcher removes it and exits 0 | LinuxOnly | - |
 | install-sh.Tests.ps1 | install.sh.exit 0 happy path: link in place, dir on PATH, plugin enabled, launch line last | LinuxOnly | - |
 | install-sh.Tests.ps1 | install.sh.exit 3 names a link pointing elsewhere and says relink, never that there is no link | LinuxOnly | - |
