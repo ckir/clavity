@@ -35,6 +35,10 @@ BeforeAll {
     # DRIVERS specifically - agy-autotrain hooks have no mirror and must not be required to have one -
     # and the UNC-walk assertion is about the repo-root walk those driver hooks share.
     $script:AutotrainHooks = Join-Path $script:RepoRoot 'agy-autotrain/hooks'
+    # A redirect to or from a QUOTED target followed by `2>/dev/null`: the broken order, for output (`>`, `>>`) AND input
+    # (`<`). `(?<!<)` keeps a here-document (`<<"EOF"`) out of it. Shared by the sweep and its distractor control, so the
+    # control tests the pattern the sweep really uses.
+    $script:BrokenRedirectOrder = '(?:>>?|(?<!<)<)\s*"[^"]*"\s+2>/dev/null'
 
     function Get-HookSet { param([string]$Dir)
         # -ErrorAction Stop: a missing directory must blow up, not yield an empty set that reads as "clean".
@@ -174,7 +178,7 @@ Describe 'shipped plugin hook payload' {
                 foreach ($line in (Get-Content -LiteralPath $h.FullName)) {
                     $n++
                     if ($line -match '^\s*#') { continue }
-                    if ($line -match '>>?\s*"[^"]*"\s+2>/dev/null') { "$($h.Name):${n}" }
+                    if ($line -match $script:BrokenRedirectOrder) { "$($h.Name):${n}" }
                 }
             }
             ($bad -join '; ') | Should -BeNullOrEmpty -Because 'the stderr redirect must come FIRST, or a failed open prints a raw OS error over the hook that handled it correctly'
@@ -187,9 +191,14 @@ Describe 'shipped plugin hook payload' {
         # require it to tell them apart.
         $unsafe = 'printf ''x'' > "$f" 2>/dev/null'
         $safe   = 'printf ''x'' 2>/dev/null > "$f"'
-        $rx     = '>>?\s*"[^"]*"\s+2>/dev/null'
+        $rx     = $script:BrokenRedirectOrder
         $unsafe | Should -Match $rx -Because 'the guard must SEE the broken form, or it certifies nothing'
         $safe   | Should -Not -Match $rx -Because 'and it must not condemn the correct one, or every hook fails forever'
+        # The same open-failure leak exists for an INPUT redirect: `read x < "$f" 2>/dev/null` prints `No such file` when the
+        # open fails (measured on the fetch hook's record read, audit of the issue #156 review folds, item D1).
+        'IFS= read -r x < "$f" 2>/dev/null'  | Should -Match $rx -Because 'the guard must SEE the broken input form'
+        'IFS= read -r x 2>/dev/null < "$f"'  | Should -Not -Match $rx -Because 'the stderr-first input form is the correct one'
+        'cat <<"EOF" 2>/dev/null'            | Should -Not -Match $rx -Because 'a quoted here-document delimiter is not a redirect from a file'
         '    # : > "$f" 2>/dev/null   <- a comment quoting the broken form' -match '^\s*#' | Should -BeTrue -Because 'the comment skip is what lets agy-shield-lib.sh document this rule'
     }
 }

@@ -91,6 +91,15 @@ if [ -f "$ROOT/plugin.json" ]; then
   done 2>/dev/null < "$ROOT/plugin.json"
 fi
 [ -n "$VER" ] || { _note "could not read plugin version"; exit 0; }
+# VER becomes a path component (versions/$VER), the stable link's target and part of the asset name, so it must be a plain
+# version token: letters, digits and . _ + - only, starting with a letter or digit, and no "..". Anything else (a slash, a
+# space, a leading dot) is refused before a path is built from it. Builtins only; LC_ALL=C makes the ranges ASCII.
+_ver_ok() {
+  local LC_ALL=C
+  case "$1" in [!0-9A-Za-z]*|*[!0-9A-Za-z._+-]*|*..*) return 1 ;; esac
+  return 0
+}
+_ver_ok "$VER" || { VER=""; _note "plugin manifest names an invalid version"; exit 0; }
 VERDIR="$DATA/versions/$VER"
 VERBIN="$VERDIR/clavity-ls.exe"
 
@@ -118,7 +127,19 @@ esac
 _st=''
 IFS= read -r _st 2>/dev/null < "$STAMP"
 _st=${_st%$'\r'}    # a stamp edited on Windows (Notepad, Set-Content) ends in CR LF; read strips only the LF
-if [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then _launcher; exit 0; fi
+# The stable-entry strategy (see the block comment below): link, or copy on Windows; CLAVITY_STABLE_ENTRY is the test seam.
+_stable_mode=${CLAVITY_STABLE_ENTRY:-}
+if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
+if [ -f "$TARGET" ] && [ -x "$TARGET" ] && [ -x "$VERBIN" ] && [ "$_st" = "$VER" ]; then
+  # A WRITABLE binary behind the stable link is the one thing this exit must not leave as it is: every later run comes out
+  # here too, so nothing else would ever make it read-only (see _stable_entry for why it must be). It can come about when the
+  # binary was placed by hand after its directory was removed while link and stamp stayed, or when a concurrent first install
+  # renamed over it and was killed before its own chmod. All four tests are builtins, so a healthy install still starts no
+  # process; the chmod runs once, on the damaged one. Not for root, to whom every file is writable (the test would be true at
+  # every start and the chmod would change nothing that matters to root). On a filesystem that ignores modes it repeats.
+  if [ "$_stable_mode" = link ] && [ -L "$TARGET" ] && [ -w "$VERBIN" ] && [ "${EUID:-0}" != 0 ]; then chmod a-w "$VERBIN" 2>/dev/null; fi
+  _launcher; exit 0
+fi
 
 # Point the stable entry (TARGET) at the installed versioned binary WITHOUT overwriting a file a running process may be using.
 #   link (Unix; default where the platform makes real symlinks): a relative symlink, staged under a temporary name and RENAMED over
@@ -141,8 +162,7 @@ _stable_fail() {
 _stamp_fail() {
   msg_stamp="[clavity-ls] Could not record version $VER in $STAMP; the plugin's MCP server runs from $VERBIN and is unaffected, and the next session checks again."
 }
-_stable_mode=${CLAVITY_STABLE_ENTRY:-}
-if [ -z "$_stable_mode" ]; then case "$_rid" in win-x64) _stable_mode=copy ;; *) _stable_mode='link' ;; esac; fi
+# (_stable_mode is set above the steady-state check, which needs it.)
 
 # _epoch sets _E with the bash builtin (no process: hook-spawn-budget.Rows.ps1 pins this hook's process counts, and a process is
 # costly under Git Bash on Windows); bash 3.2 (macOS) has no %(...)T, so it falls back to date +%s.
@@ -222,8 +242,21 @@ _stable_entry() {
   # destination) and still look executable: move it aside, whole, by the same epoch-named rule as a replaced file.
   if [ -d "$TARGET" ]; then _epoch; mv -f "$TARGET" "$TARGET.old.$_E.$$" 2>/dev/null; fi
   if [ "$_stable_mode" = link ]; then
-    rm -f "$_l" 2>/dev/null     # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
-    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null && mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
+    # The link makes VERBIN reachable through TARGET, and hooks up to 0.21.0 place their download with `cp -f "$_bin" "$TARGET"`,
+    # which opens its destination for writing THROUGH a symlink: a writable VERBIN would be overwritten in place with another
+    # version, and both the steady state and the resume path would then trust it. Read-only, that open fails and cp -f replaces
+    # the LINK instead (measured with GNU cp; BSD cp documents the same), so the version stays what was installed and the next
+    # run of this hook only re-points the entry. Done here, before the link is published, so it also covers a VERBIN this run did not
+    # place (resume, a manual install). The directory stays writable: prune and the staged rename need that, not the file.
+    # Not under the copy strategy: no link, nothing to protect, and on Windows a read-only attribute only hinders a delete.
+    # root ignores file modes, so this does not hold for a hook run as root: the integrity record (SHAREC) is for that. Fail-open.
+    # Only once the link could be STAGED (under a private name no other hook touches), and before it is renamed onto TARGET: where
+    # ln -s fails (exFAT, SMB) the copy fallback below publishes no link, so VERBIN and its copy stay writable.
+    rm -f "$_l" 2>/dev/null    # a reused pid may have left this name behind; ln -s would refuse it and force the copy strategy
+    if ln -s "../versions/$VER/clavity-ls.exe" "$_l" 2>/dev/null; then
+      chmod a-w "$VERBIN" 2>/dev/null
+      if mv -f "$_l" "$TARGET" 2>/dev/null && [ -f "$TARGET" ] && [ -x "$TARGET" ]; then return 0; fi
+    fi
     rm -f "$_l" 2>/dev/null
   fi
   _stable_copy
@@ -292,6 +325,49 @@ _activate() {
   return $_rc
 }
 
+# The sha256 tool, if any (see CLAVITY_SHA_TOOLS further down, where the download is verified). command -v is a builtin.
+_hash=''
+for _t in ${CLAVITY_SHA_TOOLS-sha256sum shasum}; do
+  case "$_t" in sha256sum|shasum) command -v "$_t" >/dev/null 2>&1 && { _hash=$_t; break; } ;; esac
+done
+# INTEGRITY RECORD (review fold I1, the root case). Making VERBIN read-only (see _stable_entry) stops an older hook's copy
+# through the stable link, but not for root, which ignores file modes. So the run that PLACES a binary also records its sha256
+# beside it, and a run that is about to activate that version again compares the two.
+#   _sha_of FILE   sets _H to the file's sha256 (64 lowercase hex), or to '' when there is no tool or it failed. The file goes
+#                  in on stdin, so the tool never prints (or escapes) a path.
+#   _integrity_bad returns 0 ONLY when a well-formed record exists, a tool is available, and the binary's sha256 differs.
+#                  No record (placed by hand as the manual-install note says, or installed with no tool), a record that is not
+#                  a sha256, or no tool: the hook cannot know better and says nothing (fail-open, like everything else here).
+# Checked on the resume path only: the steady state must stay free of processes, so a binary changed while the stamp still
+# names this version (root, and the old hook killed between its copy and its stamp) is not seen. Stated in the plugin README.
+SHAREC="$VERDIR/.clavity-ls.sha256"
+_H=''
+_sha_of() {
+  local LC_ALL=C      # [0-9a-f] below must be the ASCII ranges: by locale collation A-E and accented letters sort inside a-f
+  _H=''
+  [ -n "$_hash" ] || return 0
+  # 2>/dev/null precedes the <: a file that cannot be opened (unreadable, just removed) must not put a raw shell diagnostic on
+  # the hook's stderr. No digest then, which the callers read as "cannot tell".
+  if [ "$_hash" = sha256sum ]; then _H=$(sha256sum 2>/dev/null < "$1"); else _H=$(shasum -a 256 2>/dev/null < "$1"); fi
+  _H=${_H%%[!0-9a-f]*}
+  [ "${#_H}" -eq 64 ] || _H=''
+  return 0
+}
+_integrity_bad() {
+  local LC_ALL=C _want=''
+  [ -n "$_hash" ] || return 1
+  IFS= read -r _want 2>/dev/null < "$SHAREC"
+  _want=${_want%$'\r'}
+  case "$_want" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#_want}" -eq 64 ] || return 1
+  _sha_of "$VERBIN"
+  [ -n "$_H" ] || return 1
+  [ "$_H" != "$_want" ]
+}
+_integrity_fail() {
+  msg_integrity="[clavity-ls] $VERBIN is not the binary this plugin version installed: its sha256 no longer matches the one recorded at install (an older plugin version may have copied over it). The clavity-ls MCP server of this plugin version starts from that file, so do not rely on its tools until this is repaired: close every Claude Code session, delete the directory $VERDIR and start a new session to fetch it again."
+}
+
 # Resume: the versioned binary is complete (a previous run placed it and was interrupted before the stable entry or the stamp):
 # nothing to download. It is never rewritten.
 if [ -x "$VERBIN" ]; then
@@ -299,6 +375,11 @@ if [ -x "$VERBIN" ]; then
   # entry or the stamp that a newer version activated: the stamp is what protects the newer version's directory from the prune.
   # (Checked again under the lock in _activate; this first look keeps a compact in an old session from taking the lock at all.)
   if _newer_active "$_st"; then _launcher; exit 0; fi
+  # Not the binary that was installed: say so, and leave the stable entry and the stamp alone. That does NOT keep the file out
+  # of use - .mcp.json starts the MCP server from VERBIN itself - which is why the message says so. It is not replaced here: a
+  # server may be running from it, and replacing a running server's file is issue #156 itself. The user removes the directory
+  # with no session open.
+  if _integrity_bad; then _integrity_fail; _say "$msg_integrity"; exit 0; fi
   _activate
   case $? in
     1) _stable_fail; _say "$msg_stable"; exit 0 ;;
@@ -356,10 +437,7 @@ fi
 # written, so a later session retries once a hasher exists.
 # CLAVITY_SHA_TOOLS (default "sha256sum shasum") lists the tools to try, in order. Setting it can only REMOVE tools, which makes
 # the hook refuse a checksummed release; it can never skip a verification. The tests use it to stand in for a machine with neither.
-_hash=''
-for _t in ${CLAVITY_SHA_TOOLS-sha256sum shasum}; do
-  case "$_t" in sha256sum|shasum) command -v "$_t" >/dev/null 2>&1 && { _hash=$_t; break; } ;; esac
-done
+# (_hash itself is chosen above the resume path, which needs it for the integrity record.)
 if [ -n "$_shaurl" ] && [ -z "$_hash" ]; then
   _note "release publishes a sha256 for $ASSET but neither sha256sum nor shasum is available to verify it; refusing to install"; exit 0
 fi
@@ -395,11 +473,32 @@ chmod +x "$_bin" 2>/dev/null
 mkdir -p "$VERDIR" 2>/dev/null || { _note "cannot create $VERDIR"; exit 0; }
 _stage="$VERDIR/.clavity-ls.new.$$"
 if cp -f "$_bin" "$_stage" 2>/dev/null && chmod +x "$_stage" 2>/dev/null; then
+  # The sha256 of the staged file, taken BEFORE the check below: hashing reads the whole binary, and anything slow between that
+  # check and the rename is time in which a concurrent run can finish its own install and have it renamed over.
+  _sha_of "$_stage"
+  # A stable link is ALREADY at TARGET (this version was active and its directory was removed, as the mismatch message asks; or
+  # another run published it a moment ago). It will resolve to this binary the instant the rename below gives it its name, and
+  # if the stamp is current no later run passes through _stable_entry to protect it. So it is read-only BEFORE it gets its name:
+  # a hook killed right after the rename leaves nothing writable behind a live link. With no link there yet, _stable_entry does
+  # this before it publishes one (and a filesystem without symlinks keeps a writable binary, as before).
+  if [ "$_stable_mode" = link ] && [ -L "$TARGET" ]; then chmod a-w "$_stage" 2>/dev/null; fi
   # A concurrent hook (two worktrees, or startup plus resume) may have installed this version since the check at the top, and a
-  # server may already run from it: never rename over it (on Windows that would fail anyway). Already there counts as placed.
+  # server may already run from it: never rename over it (on Windows that would fail anyway). Already there counts as placed,
+  # and both the binary and its record are that run's: this one touches neither.
   if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null
   elif ! mv -f "$_stage" "$VERBIN" 2>/dev/null; then
     if [ -x "$VERBIN" ]; then rm -f "$_stage" 2>/dev/null; else rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0; fi
+  elif [ -n "$_H" ]; then
+    # Only the run that placed the binary touches the record, and only after the rename: a kill in between leaves a binary with
+    # no record (trusted), or beside a record left by an EARLIER binary when the user removed only that binary. That leftover is
+    # compared the next time this version is activated from a stale stamp, and reported at every such start until the directory
+    # is removed as the message says; while the stamp stays current nothing reads it. Never a record written for a binary that
+    # did not get its name. The rename replaces such an earlier record
+    # in one step; if the record cannot be written it is REMOVED, so it cannot outlive the binary it described. Staged under a
+    # name the stale-staging sweep already covers. Fail-open.
+    printf '%s\n' "$_H" 2>/dev/null > "$_stage.sha" && mv -f "$_stage.sha" "$SHAREC" 2>/dev/null || rm -f "$_stage.sha" "$SHAREC" 2>/dev/null
+  else
+    rm -f "$SHAREC" 2>/dev/null     # placed, but it could not be hashed (no tool): an earlier record would accuse a good install
   fi
 else
   rm -f "$_stage" 2>/dev/null; _note "could not place binary at $VERBIN"; exit 0
@@ -411,12 +510,17 @@ _activate; _arc=$?
 case $_arc in
   1) _stable_fail; _fail_note=${msg_stable#"[clavity-ls] "} ;;
   2) _stamp_fail; _fail_note=${msg_stamp#"[clavity-ls] "} ;;
+  # Another run holds the activation lock and will publish the link. If this run's rename landed on that run's binary after it
+  # had made it read-only, the file now at VERBIN is this run's writable one: make it read-only here too (see _stable_entry).
+  4) [ "$_stable_mode" = link ] && chmod a-w "$VERBIN" 2>/dev/null ;;
 esac
 rm -f "$FAIL_STAMP" 2>/dev/null
 # Prune version directories older than a week, except the current one, the stamp's before and after this run, and the three NEWEST
 # by modification time (a session on an older release may outlive a hotfix: its directory must survive more than one install).
 # A process started from an old version needs its directory until it exits, so age (not "everything but current") is the rule;
-# a delete of a directory in use fails harmlessly on Windows. Install tail only: the steady state never gets here. Fail-open.
+# a delete of a directory in use fails harmlessly on Windows. On Linux and macOS it SUCCEEDS, and a clavity-ls still running from
+# that directory then fails as in issue #156: accepted (it needs a session open for over a week across three newer installs) and
+# stated in the plugin README. Install tail only: the steady state never gets here. Fail-open.
 # The stamp is read AGAIN here: _activate may have returned before reading it, and it may have moved since the start of this run.
 _st_now=''; IFS= read -r _st_now 2>/dev/null < "$STAMP"; _st_now=${_st_now%$'\r'}
 # ls -1tp marks directories with a trailing slash, so a stray FILE in versions/ cannot take one of the three slots; an empty

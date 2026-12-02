@@ -38,12 +38,12 @@ Goal: first data on whether the hook and its tests run on macOS at all. Needs `p
 
     pwsh -NoProfile -c "Invoke-Pester @('scripts/tests/fetch-clavity-ls.Tests.ps1','scripts/tests/clavity-ls-launcher-lib.Tests.ps1') -Output Detailed -CI"
 
-There is no macOS baseline (nobody has run it); the Linux figures are fetch 90 passed, 0 failed, 0 skipped. Decision rule: report, per failing row, its
+There is no macOS baseline (nobody has run it); the Linux figures are fetch 158 passed, 0 failed, 0 skipped. Decision rule: report, per failing row, its
 name, the message and whether the cause is a fixture path (see Traps) or the hook. A row that fails inside `fetch-clavity-ls.sh` itself
 is the finding to quote in full.
 
 ### M2. The BSD and bash 3.2 facts the hook depends on, probed directly
-Goal: settle by measurement the three things the Linux review could only reason about. Run in a scratch directory, with `/bin/bash`.
+Goal: settle by measurement the four things the Linux review could only reason about. Run in a scratch directory, with `/bin/bash`.
 **Written on Linux, not run on macOS** (BSD `date -v` and `touch` forms; adjust and report each change):
 
 1. `find -mmin` at the 3-minute line, which the hook uses for lock and reclaim-marker staleness
@@ -55,6 +55,14 @@ Goal: settle by measurement the three things the Linux review could only reason 
    marked with a trailing slash.
 3. The EXIT trap on a signal under bash 3.2: a script with `local` variables in a cleanup function, `trap _cleanup EXIT`, then `kill -TERM $$`;
    the cleanup must run and see the variables. Quote the output. (`fetch-clavity-ls.sh` relies on this to release its lock.)
+4. `cp -f` onto a symlink whose target is read-only, which protects an installed version from the hooks up to 0.21.0 (their placement is
+   `cp -f "$_bin" "$TARGET"`, and TARGET is now a symlink into `versions/<VER>/`; the hook makes the versioned binary read-only before it
+   links to it, see `_stable_entry`). As a NON-root user: `mkdir -p d/versions/1 d/bin; echo NEW > d/versions/1/x; chmod 0555 d/versions/1/x;
+   ln -s ../versions/1/x d/bin/x; echo OLD > src; /bin/cp -f src d/bin/x; echo "rc=$?"; cat d/versions/1/x; ls -l d/bin/x`. Measured on Linux
+   (GNU cp): `rc=0`, the versioned file still reads `NEW`, and `d/bin/x` is now a regular file holding `OLD`. Then repeat with a RUNNING
+   binary as the target (copy `/bin/sleep` to `d/versions/1/x`, `chmod 0555`, start `d/bin/x 60 &`, run the same `cp -f`): the process must
+   survive and the versioned file must be unchanged (`shasum -a 256` before and after). Also run the first form once with the target left
+   `0755` and quote what happens to the versioned file; that is the unprotected behaviour on macOS, which nobody has measured.
 
 Decision rule: each expectation either holds (quote the raw output) or does not (quote it and say which line of the hook it affects).
 

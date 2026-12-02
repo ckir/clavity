@@ -19,12 +19,16 @@ public static class FaultDetail
     /// <summary>Upper bound on <see cref="Describe"/>'s result, so a fault reply and a log line stay small.</summary>
     public const int MaxLength = 1200;
 
-    private const int MaxChain = 4;       // outermost exception plus up to three inner causes
+    /// <summary>Upper bound on <see cref="FileNameOf"/>'s result. The fault envelope emits the file name as its own
+    /// member, outside <see cref="Describe"/>'s overall cap, and a path can be thousands of characters long.</summary>
+    public const int MaxFileName = 300;
+
+    private const int MaxChain = 4;      // outermost exception plus up to three inner causes
     private const int MaxFrames = 3;      // frames kept from the OUTERMOST exception's stack
     private const int MaxMessage = 300;   // per exception
 
     /// <summary>The file a <see cref="FileNotFoundException"/> or <see cref="FileLoadException"/> names, or null when it
-    /// names none (or is another type).</summary>
+    /// names none (or is another type). Cut to <see cref="MaxFileName"/> chars.</summary>
     public static string? FileNameOf(Exception ex)
     {
         var name = ex switch
@@ -33,7 +37,7 @@ public static class FaultDetail
             FileLoadException l => l.FileName,
             _ => null,
         };
-        return string.IsNullOrWhiteSpace(name) ? null : name;
+        return string.IsNullOrWhiteSpace(name) ? null : TextCut.Prefix(name, MaxFileName);
     }
 
     /// <summary>One line: <c>Type: message [file: X]</c> for the exception and each inner cause (<c> &lt;- </c> between

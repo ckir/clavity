@@ -44,6 +44,55 @@ public sealed class FaultDetailTests
     }
 
     [Fact]
+    public void A_very_long_file_name_is_cut_to_the_file_name_bound()
+    {
+        // The fault envelope emits this value as its own member, outside Describe's overall cap, so it needs its own.
+        var name = new string('a', 5000);
+        var got = FaultDetail.FileNameOf(new FileNotFoundException("m", name));
+        Assert.Equal(new string('a', FaultDetail.MaxFileName), got);
+    }
+
+    [Fact]
+    public void A_file_name_at_the_bound_is_kept_whole()
+    {
+        var name = new string('b', FaultDetail.MaxFileName);
+        Assert.Equal(name, FaultDetail.FileNameOf(new FileLoadException("m", name)));
+    }
+
+    [Fact]
+    public void A_cut_file_name_never_ends_on_half_of_a_surrogate_pair()
+    {
+        // The pair starts at the last char inside the bound and ends at the first outside it: a plain slice would keep the
+        // high half alone, and the fault envelope would carry an unpaired surrogate.
+        var name = new string('a', FaultDetail.MaxFileName - 1) + "\U0001F600tail";
+        var got = FaultDetail.FileNameOf(new FileLoadException("m", name));
+        Assert.Equal(new string('a', FaultDetail.MaxFileName - 1), got);
+        Assert.False(char.IsHighSurrogate(got![^1]));
+    }
+
+    [Fact]
+    public void A_very_long_load_exception_file_name_is_cut_to_the_bound_too()
+    {
+        var got = FaultDetail.FileNameOf(new FileLoadException("m", new string('b', 5000)));
+        Assert.Equal(new string('b', FaultDetail.MaxFileName), got);
+        Assert.Null(FaultDetail.FileNameOf(new FileLoadException("m", "   ")));
+    }
+
+    [Fact]
+    public void A_long_file_name_is_cut_per_exception_in_Describe_so_the_rest_of_the_chain_survives()
+    {
+        // Without the per-exception cut a 5000-character name would use Describe's whole 1200-character budget: the closing
+        // bracket, the inner cause and the stack frames would be sliced off.
+        var ex = Thrown(() => new FileLoadException("outer", new string('F', 5000), new FileNotFoundException("inner", "Deep.dll")));
+        var d = FaultDetail.Describe(ex);
+        Assert.Contains("[file: " + new string('F', FaultDetail.MaxFileName) + "]", d);
+        Assert.DoesNotContain(new string('F', FaultDetail.MaxFileName + 1), d);
+        Assert.Contains("Deep.dll", d);
+        Assert.Contains(nameof(FaultDetailTests), d);
+        Assert.True(d.Length <= FaultDetail.MaxLength);
+    }
+
+    [Fact]
     public void Other_exceptions_and_blank_names_have_no_file_name()
     {
         Assert.Null(FaultDetail.FileNameOf(new InvalidOperationException("x")));

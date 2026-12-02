@@ -60,7 +60,7 @@ Goal: confirm the CI-runner figures above on the owner's machine. From the repo 
 
     pwsh -NoProfile -c "Invoke-Pester @('scripts/tests/fetch-clavity-ls.Tests.ps1','scripts/tests/check-versions-mcpjson.Tests.ps1','scripts/tests/clavity-ls-launcher-lib.Tests.ps1','scripts/tests/hook-spawn-budget.Tests.ps1') -Output Detailed -CI"
 
-Decision rule (fixed now): 0 Failed; Skipped counts equal the baseline (fetch 19, launcher 5, the other two 0); these two Windows
+Decision rule (fixed now): 0 Failed; Skipped counts equal the baseline (fetch 45, launcher 5, the other two 0); these two Windows
 steady-state rows PASS (not Skipped): `fetch-clavity-ls.sh: binary installed, stamp matches (steady state)` in
 `hook-spawn-budget.Rows.ps1` and `windows steady state spawns zero processes` in `clavity-ls-launcher-lib.Tests.ps1`.
 Quote the `Tests Passed: N, Failed: 0, Skipped: M` line per suite. Then CHECK the inventory (this runs every suite, about 12 minutes
@@ -134,6 +134,17 @@ Goal: does the real-time scanner ever make the install's `cp` / `mv` / `[ -x ]` 
 
 Decision rule: 0 failures in 20 = "no interference observed in 20 runs" (quote the count and the Defender state as in W2). Any failure:
 quote the full output of that run, do NOT re-run it away, and report. This is not a timing and not proof of absence.
+
+### W5. The sha256 record when the data path is not ASCII
+Goal: the hook hashes the installed binary inside a function that sets `LC_ALL=C` (`_sha_of` and `_integrity_bad` in
+`clavity-dotnet/plugin/hooks/fetch-clavity-ls.sh`), and it opens the file by redirect (`sha256sum 2>/dev/null < "$1"`) while that is in effect.
+Nobody has measured whether Git Bash still opens a path with non-ASCII characters then. In Git Bash:
+
+    d="$TEMP/J\u00fcrgen caf\u00e9"; d=$(printf '%b' "$d"); mkdir -p "$d"; printf BIN > "$d/x"
+    f() { local LC_ALL=C; sha256sum 2>/dev/null < "$1"; echo "rc=$?"; }; f "$d/x"; sha256sum < "$d/x"
+
+Decision rule: both calls print the same digest and `rc=0`, or the first prints nothing / a non-zero `rc`. In the second case the hook
+writes no record and never reports a mismatch for such a user (it fails open); quote the output so the open can be moved out of `LC_ALL=C`.
 
 ## Not for this session
 - **macOS** (bash 3.2, BSD `find` and `ls`): `docs/handoff/macos-session.md`. Do not start it here.
