@@ -805,6 +805,22 @@ Describe 'fetch-clavity-ls.sh never replaces a binary a running server may be us
             Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
         } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    # Audit of the review folds, item D1. The record read is an INPUT redirect that fails to open when the record is missing
+    # (a binary placed by hand, or by a hook before the record existed): stderr must be silenced BEFORE it, or bash prints
+    # `No such file or directory` on every resume. The distractor rows above check stdout only, so they cannot see it.
+    It 'resumes a binary that has no record with nothing on stderr (the failed open of the record is silenced)' {
+        $fx = New-Fx
+        try {
+            Get-Message (Invoke-Fetch $fx 'ok') | Should -Match 'fetched'
+            $stamp = Join-Path $fx.Data 'bin/.clavity-ls.version'
+            Remove-Item -LiteralPath (Join-Path $fx.Data 'versions/9.9.9/.clavity-ls.sha256') -Force
+            [IO.File]::WriteAllText($stamp, '9.9.8')
+            $res = Invoke-Fetch $fx 'fail'
+            $res.StdOut | Should -BeNullOrEmpty
+            $res.StdErr | Should -BeNullOrEmpty
+            Get-Content -Raw -LiteralPath $stamp | Should -BeExactly '9.9.9'
+        } finally { Remove-Item $fx.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
     # A record left behind by an EARLIER binary of this version (the user removed only the binary) must not outlive it: a run that
     # places a new binary and cannot hash it (unverified release, no tool) removes the record instead of leaving a false accuser.
     It 'removes a stale sha256 record when it places a binary it cannot hash' {

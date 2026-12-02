@@ -65,7 +65,7 @@ agy_guard_file_state() {
   local p="$1" s
   [ -e "$p" ] || { printf 'ABSENT'; return 0; }
   [ -r "$p" ] || { printf 'UNREADABLE'; return 0; }
-  s=$(agy_guard_hash < "$p" 2>/dev/null) || s=''
+  s=$(agy_guard_hash 2>/dev/null < "$p") || s=''
   [ -n "$s" ] || s='UNREADABLE'
   printf '%s' "$s"
 }
