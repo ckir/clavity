@@ -1,8 +1,8 @@
 # Test count
 
-**4,510 tests passed** for commit [`edad7c39d2182f9ed9812468c7a697e19146f74e`](https://github.com/ckir/clavity/commit/edad7c39d2182f9ed9812468c7a697e19146f74e) (2026-12-02).
+**4,510 tests passed** for commit [`d8e15713d04f4704a6819302044437ad64d65fe3`](https://github.com/ckir/clavity/commit/d8e15713d04f4704a6819302044437ad64d65fe3) (2026-12-13).
 
-Counted by [workflow run 46810940819](https://github.com/ckir/clavity/actions/runs/46810940819). Workflow status: [![test-count](https://github.com/ckir/clavity/actions/workflows/test-count.yml/badge.svg?branch=main)](https://github.com/ckir/clavity/actions/workflows/test-count.yml)
+Counted by [workflow run 49070286312](https://github.com/ckir/clavity/actions/runs/49070286312). Workflow status: [![test-count](https://github.com/ckir/clavity/actions/workflows/test-count.yml/badge.svg?branch=main)](https://github.com/ckir/clavity/actions/workflows/test-count.yml)
 
 | Label | Passed | Skipped | Lane | Conditions | Command |
 |---|---:|---:|---|---|---|
