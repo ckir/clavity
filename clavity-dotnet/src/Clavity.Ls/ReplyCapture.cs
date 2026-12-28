@@ -76,15 +76,26 @@ public static class ReplyCapture
     /// Tracked files are never deleted and do not count toward <paramref name="keep"/>. Best-effort: never throws. Returns
     /// null, or the reason why surplus files are still there. <paramref name="deleted"/> gets the folder and the number of files
     /// really deleted, when there were any.</summary>
+    /// <param name="within">Set when the folder's place is fixed inside a workspace: a symbolic link below that root then stops the
+    /// pruning. A repository can ship such a link, and it may lead to files that are nobody's replies.</param>
     public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null,
-        Action<string, int>? deleted = null)
+        Action<string, int>? deleted = null, string? within = null)
     {
         try
         {
             if (!Directory.Exists(dir)) return null;
             var files = new DirectoryInfo(dir).GetFiles("*.md");
             if (files.Length <= keep) return null;   // nothing can be surplus, so git is not asked
-            var (tracked, refusal) = TrackedNames(dir, run ?? BoundedProcess.Run);
+            // One path for the search, git and the check below. GetFullPath first, because that is how .NET found the files.
+            var full = System.IO.Path.GetFullPath(dir);
+            var real = RealPath(full);
+            if (within is not null)
+            {
+                var root = System.IO.Path.GetFullPath(within);
+                if (real != System.IO.Path.Combine(RealPath(root), System.IO.Path.GetRelativePath(root, full)))
+                    return NotPruned(dir, $"a symbolic link inside {root} leads to it, so its files may not be replies");
+            }
+            var (tracked, refusal) = TrackedNames(real, run ?? BoundedProcess.Run);
             if (tracked is null) return NotPruned(dir, refusal!);
             var surplus = files
                 .Where(f => !tracked.Contains(f.Name.Normalize()))
@@ -111,14 +122,14 @@ public static class ReplyCapture
     private static string NotPruned(string dir, string why) => Clip($"not fully pruned: {dir}: {why}", 600);
 
     /// <summary>The names git tracks in <paramref name="dir"/>, or null with the reason when that cannot be known. Whether the
-    /// folder is inside a repository is decided by looking for a <c>.git</c> above its REAL path, never by git's answer: exit code 128 means both
+    /// folder is inside a repository is decided by looking for a <c>.git</c> above its real path, never by git's answer: exit code 128 means both
     /// "no repository" and "repository refused" (dubious ownership), and git says "not a git repository" for a broken
     /// <c>.git</c> file too. Outside a repository git is not started. A repository that has no <c>.git</c> above the folder
     /// (a bare one used with --work-tree) is not recognised.</summary>
     private static (HashSet<string>? Names, string? Refusal) TrackedNames(
         string dir, Func<ProcessStartInfo, TimeSpan, CommandResult> run)
     {
-        if (!HasGitAncestor(RealPath(System.IO.Path.GetFullPath(dir)))) return ([], null);
+        if (!HasGitAncestor(dir)) return ([], null);
         string failure;
         try
         {
@@ -130,7 +141,9 @@ public static class ReplyCapture
                     .Select(n => n[(n.LastIndexOf('/') + 1)..].Normalize()).ToHashSet(StringComparer.OrdinalIgnoreCase), null);
             failure = r.TimedOut ? "git timed out"
                 : !r.StdOutComplete ? "git's output was cut short"
-                : $"git exited {r.ExitCode}: {r.StdErr.Trim().ReplaceLineEndings(" ")}";
+                // git's own text can quote the repository's files, and this reaches the reply and the log: name the known case only.
+                : r.StdErr.Contains("dubious ownership") ? $"git exited {r.ExitCode}: dubious ownership"
+                : $"git exited {r.ExitCode} (run git ls-files there to see why)";
         }
         catch (Exception ex)
         {
@@ -148,6 +161,7 @@ public static class ReplyCapture
         foreach (var a in new[] { "-c", "core.fsmonitor=false", "-C", dir, "ls-files", "-z" }) psi.ArgumentList.Add(a);
         foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
             psi.Environment.Remove(k);
+        psi.Environment["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "1";   // else git misses a repository above a mount that HasGitAncestor finds
         return psi;
     }
 
@@ -184,7 +198,8 @@ public static class ReplyCapture
             if (new DirectoryInfo(next).LinkTarget is not { } target) { at = next; continue; }
             if (++links > 40) throw new IOException($"too many symbolic links: {fullPath}");
             var root = System.IO.Path.GetPathRoot(target) ?? "";
-            if (root.Length > 0) at = root;   // else relative to the folder that holds the link, which is `at`
+            // A relative target counts from the folder that holds the link, which is `at`. On Windows "\x" is rooted without a drive.
+            if (root.Length > 0) at = System.IO.Path.IsPathFullyQualified(target) ? root : System.IO.Path.GetPathRoot(at)!;
             Push(target[root.Length..]);
         }
         return at;

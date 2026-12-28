@@ -58,6 +58,13 @@ public static class PeerReplyFile
         }
     }
 
+    /// <summary>Prune the folder of a path <see cref="Prepare"/> returned, but never through a link inside the workspace.</summary>
+    public static string? PruneFolder(string path, Action<string, int>? deleted = null)
+    {
+        var dir = System.IO.Path.GetDirectoryName(path)!;   // <root>/.clavity/scratch/agy-replies
+        return ReplyCapture.Prune(dir, ReplyCapture.Keep, deleted: deleted, within: System.IO.Path.Combine(dir, "..", "..", ".."));
+    }
+
     /// <summary>The block appended to a discipline ask. A RECORDED EXCEPTION to the T4b "raw ask only" rule: it is
     /// peer-facing completion protocol, never driver guidance. Its LAST line is the nonce line the file must start with.</summary>
     public static string RequestBlock(string path, string nonce) =>

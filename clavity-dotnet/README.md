@@ -181,7 +181,10 @@ CLAUDE_CONFIG_DIR=~/.claude-profiles/test clavity-ls start ~/path/to/your/projec
   `call`, and on an unexpected `error` a message-free `detail`: exception types, file name, first stack frames), flushed per line so a killed server keeps its last event. It never holds a prompt, a reply, or the
   endpoint file's token. Each `progress` line of an ask, and the end line of a `possible_modal`, also carries `wait`: how
   long that one wait lasted (`ms`), what ended it (`ended_by`: `timer` or `server`), and agy's `steps`, `new_steps`,
-  `last_kind` and `last_status` at that moment. `prune` and `prune_skip` lines say how many old reply files were deleted, or
+  `last_kind` (14 = user, 15 = assistant, anything else = a tool step) and `last_status` (3 = done, 8 = being written) at
+  that moment. `timer` means this server's stall window or total budget ran out; `server` means agy's own server ended the
+  wait early, after 30 s without activity. `new_steps` leaves out the ask itself; the four step fields are missing when
+  agy's steps could not be read. A stall's end line repeats the `wait` of its last `progress` line. `prune` and `prune_skip` lines say how many old reply files were deleted, or
   why they were not, and in which folder. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
   A fault reply carries `logPath` (or `logNote` when the log is memory-only) and `callId`; an `agy_status` fault
   carries `LogPath` / `LogNote` / `CallId`; an argument refusal ends with "Logged as <callId> in <path>.". The file is

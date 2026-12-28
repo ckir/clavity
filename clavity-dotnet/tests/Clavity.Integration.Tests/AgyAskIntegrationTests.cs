@@ -1544,6 +1544,29 @@ public class AgyAskIntegrationTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task The_reported_wait_leaves_out_the_time_the_probe_after_it_took()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var plan = new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true) };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(),
+            waitPlan: plan, probeDelay: TimeSpan.FromSeconds(20), time: time);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, TimeProvider = time, IdleAbsoluteMax = TimeSpan.Zero });
+            var ask = view.AskAsync("slow probe");
+            var deadline = DateTime.UtcNow + VirtualClock.RealBound;
+            while (fake.ProbeDelaysArmed == 0 && !ask.IsCompleted && DateTime.UtcNow < deadline) await Task.Delay(5);
+            time.Advance(TimeSpan.FromSeconds(20));
+            var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+            Assert.Equal(0, ex.Wait!.Ms);
+            Assert.Equal(TimeSpan.FromSeconds(20), ex.Report.Elapsed);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]    // agy's steps could not be read: the wait is still logged, without step fields

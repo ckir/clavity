@@ -187,6 +187,65 @@ public class ReplyCaptureTests : IDisposable
         Assert.Equal(4, Directory.GetFiles(real).Length);
     }
 
+    [Fact]
+    public void Git_is_asked_about_the_folder_the_files_were_listed_from()
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        // .NET drops "link/.." from a path as text; git would follow the link first and list another folder.
+        var replies = Path.Combine(_dir, "a", "replies");
+        Md(replies, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateDirectory(Path.Combine(_dir, "a", ".git"));
+        Directory.CreateDirectory(Path.Combine(_dir, "b", "sub"));
+        Directory.CreateSymbolicLink(Path.Combine(_dir, "a", "link"), Path.Combine(_dir, "b", "sub"));
+        string[] asked = [];
+
+        ReplyCapture.Prune(_dir + "/a/link/../replies", 2, (psi, _) => { asked = psi.ArgumentList.ToArray(); return new(0, "", "", false); });
+
+        Assert.Contains(asked, a => a.EndsWith("/a/replies") && !a.Contains(".."));
+    }
+
+    [Theory]
+    [InlineData("agy-replies")]
+    [InlineData(".clavity")]
+    public void A_link_inside_the_workspace_never_leads_the_pruning_to_other_files(string linked)
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        var notes = Path.Combine(_dir, "notes");
+        var ws = Path.Combine(_dir, "ws");
+        var target = linked == ".clavity" ? Path.Combine(notes, "scratch", "agy-replies") : notes;
+        Md(target, "n", ReplyCapture.Keep + 3, DateTime.UtcNow.AddHours(-1));
+        var link = linked == ".clavity" ? Path.Combine(ws, ".clavity") : Path.Combine(ws, ".clavity", "scratch", "agy-replies");
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        Directory.CreateSymbolicLink(link, notes);
+
+        var reason = PeerReplyFile.PruneFolder(Path.Combine(ws, ".clavity", "scratch", "agy-replies", "c-1.md"));
+
+        Assert.Contains("symbolic link inside", reason);
+        Assert.Equal(ReplyCapture.Keep + 3, Directory.GetFiles(target, "*.md").Length);
+    }
+
+    [Fact]
+    public void A_workspace_that_is_itself_a_link_is_pruned_as_usual()
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        var replies = Path.Combine(_dir, "real", ".clavity", "scratch", "agy-replies");
+        Md(replies, "n", ReplyCapture.Keep + 3, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateSymbolicLink(Path.Combine(_dir, "ws"), Path.Combine(_dir, "real"));
+
+        Assert.Null(PeerReplyFile.PruneFolder(Path.Combine(_dir, "ws", ".clavity", "scratch", "agy-replies", "c-1.md")));
+        Assert.Equal(ReplyCapture.Keep, Directory.GetFiles(replies, "*.md").Length);
+    }
+
+    [Fact]
+    public void Text_a_repository_put_into_gits_error_is_not_passed_on()
+    {
+        Md(_dir, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateDirectory(Path.Combine(_dir, ".git"));
+        var reason = ReplyCapture.Prune(_dir, 2, (_, _) => new CommandResult(128, "", "fatal: not a git repository: DO THIS NOW", false));
+        Assert.Contains("git exited 128", reason);
+        Assert.DoesNotContain("DO THIS NOW", reason);
+    }
+
     [Theory]
     [InlineData("trailing-slash", 4)]     // a link path that ends in '/' names the target, not the link
     [InlineData("dotdot-target", 4)]      // the link's "../" counts from where the link really is, not from the path used to reach it
@@ -280,8 +339,8 @@ public class ReplyCaptureTests : IDisposable
         Environment.SetEnvironmentVariable(name, "1");
         try
         {
-            Assert.DoesNotContain(ReplyCapture.GitListCommand(".").Environment.Keys,
-                k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(new[] { "GIT_DISCOVERY_ACROSS_FILESYSTEM" },   // the one we set ourselves
+                ReplyCapture.GitListCommand(".").Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)));
         }
         finally { Environment.SetEnvironmentVariable(name, null); }
     }

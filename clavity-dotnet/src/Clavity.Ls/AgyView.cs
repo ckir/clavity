@@ -333,7 +333,7 @@ public sealed class AgyView
             {
                 if (peerFile is null || peerPruned) return;
                 peerPruned = true;
-                if (ReplyCapture.Prune(Path.GetDirectoryName(peerFile)!, ReplyCapture.Keep, deleted: Pruned) is { } reason) NotPruned(reason);
+                if (PeerReplyFile.PruneFolder(peerFile, Pruned) is { } reason) NotPruned(reason);
             }
 
             EnterInFlight(conversationId);
