@@ -346,7 +346,12 @@ public sealed class LsEventLogTests : IDisposable
         // Detail (issue #156) is the one free-text member. It is safe only because its sole writer records the MESSAGE-FREE
         // form of an exception (type chain, file name, frames); McpToolsRunAsyncTests pins that a secret in the message
         // never reaches the log line.
-        Assert.Equal(new[] { "Call", "Detail", "DurMs", "EndpointSrc", "Model", "ModelSrc", "Outcome", "Phase", "Tool", "Ts" }, members);
+        Assert.Equal(new[] { "Call", "Detail", "DurMs", "EndpointSrc", "Model", "ModelSrc", "Outcome", "Phase", "Tool", "Ts", "Wait" }, members);
+        // The nested wait record: numbers, and one string that only ever says "timer" or "server".
+        Assert.Equal(new[] { "EndedBy", "LastKind", "LastStatus", "Ms", "NewSteps", "Steps" },
+            typeof(LsWait).GetProperties().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "EndedBy" }, typeof(LsWait).GetProperties()
+            .Where(p => p.PropertyType != typeof(long) && p.PropertyType != typeof(int?)).Select(p => p.Name));
     }
 
     private static string? CallOf(string line)

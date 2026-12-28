@@ -327,11 +327,13 @@ public sealed class AgyView
                 notPruned.Add(reason);
                 Events.Record("agy_ask", "prune_skip", outcome: "not_pruned", detail: reason);
             }
+            void Pruned(string folder, int count) =>
+                Events.Record("agy_ask", "prune", outcome: "deleted", detail: $"{count} deleted: {folder}");
             void PrunePeerFiles()
             {
                 if (peerFile is null || peerPruned) return;
                 peerPruned = true;
-                if (ReplyCapture.Prune(Path.GetDirectoryName(peerFile)!, ReplyCapture.Keep) is { } reason) NotPruned(reason);
+                if (ReplyCapture.Prune(Path.GetDirectoryName(peerFile)!, ReplyCapture.Keep, deleted: Pruned) is { } reason) NotPruned(reason);
             }
 
             EnterInFlight(conversationId);
@@ -363,7 +365,7 @@ public sealed class AgyView
                 var projected = BoundedView.ProjectAskReply(full.CascadeId, delta);
                 var (checkText, endedOnTool) = BoundedView.TrailingAnswer(delta);
                 var (replyFile, captureError) = _options.ReplyCaptureDir is { } captureDir
-                    ? ReplyCapture.Write(captureDir, cascadeId, before, delta, NotPruned)
+                    ? ReplyCapture.Write(captureDir, cascadeId, before, delta, NotPruned, Pruned)
                     : (null, null);
                 var judged = Evaluate13b(projected with
                 {
@@ -595,7 +597,8 @@ public sealed class AgyView
             {
                 try
                 {
-                    progress.Report(new AgyWaitProgress(++window, total, Math.Max(0, total - (before + 1)), _time.GetUtcNow() - start));
+                    progress.Report(new AgyWaitProgress(++window, total, Math.Max(0, total - (before + 1)), _time.GetUtcNow() - start,
+                        DescribeWait(probe, before, lastWait, serverEnded)));
                 }
                 catch
                 {
@@ -723,7 +726,22 @@ public sealed class AgyView
         return new AgyModalHangException(
             _modalGuard.OnLsTimeout("WaitForConversationFullyIdle", _time.GetUtcNow() - start, limit,
                 new StallContext(stallWindow, lastWait, serverEnded,
-                    trajectory is null ? null : EndsOnFinishedToolStep(trajectory, before))), diag);
+                    trajectory is null ? null : EndsOnFinishedToolStep(trajectory, before))), diag,
+            DescribeWait(trajectory, before, lastWait, serverEnded));
+    }
+
+    private static LsWait DescribeWait(CascadeTrajectory? trajectory, int before, TimeSpan lastWait, bool serverEnded)
+    {
+        var wait = new LsWait((long)lastWait.TotalMilliseconds, serverEnded ? "server" : "timer");
+        if (trajectory is null) return wait;
+        var last = trajectory.Steps.LastOrDefault();
+        return wait with
+        {
+            Steps = trajectory.Steps.Count,
+            NewSteps = Math.Max(0, trajectory.Steps.Count - (before + 1)),
+            LastKind = last?.Kind,
+            LastStatus = last?.Status,
+        };
     }
 
     /// <summary>Where agy stopped, from an already-fetched trajectory: agy-produced step count (discounting our

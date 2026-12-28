@@ -23,6 +23,9 @@ public sealed class AgyModalHangException : TimeoutException
     /// orphaned. Null for an ordinary ask or when no workspace root was known. Set by the ask path, not the wait.</summary>
     public string? PeerFile { get; set; }
 
-    public AgyModalHangException(ModalGuardReport report, TimeoutDiagnostic? diagnostic = null) : base(report.Hint)
-        => (Report, Diagnostic) = (report, diagnostic);
+    /// <summary>The wait that ended in this report, for the event log.</summary>
+    public LsWait? Wait { get; }
+
+    public AgyModalHangException(ModalGuardReport report, TimeoutDiagnostic? diagnostic = null, LsWait? wait = null) : base(report.Hint)
+        => (Report, Diagnostic, Wait) = (report, diagnostic, wait);
 }

@@ -179,7 +179,10 @@ CLAUDE_CONFIG_DIR=~/.claude-profiles/test clavity-ls start ~/path/to/your/projec
   one file per server named the same way; any other value is the file itself, appended to; `off` (any case) writes no
   file. One JSON line per event (`ts`, `tool`, `phase`, `dur_ms`, `model`, `model_src`, `endpoint_src`, `outcome`,
   `call`, and on an unexpected `error` a message-free `detail`: exception types, file name, first stack frames), flushed per line so a killed server keeps its last event. It never holds a prompt, a reply, or the
-  endpoint file's token. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
+  endpoint file's token. Each `progress` line of an ask, and the end line of a `possible_modal`, also carries `wait`: how
+  long that one wait lasted (`ms`), what ended it (`ended_by`: `timer` or `server`), and agy's `steps`, `new_steps`,
+  `last_kind` and `last_status` at that moment. `prune` and `prune_skip` lines say how many old reply files were deleted, or
+  why they were not, and in which folder. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
   A fault reply carries `logPath` (or `logNote` when the log is memory-only) and `callId`; an `agy_status` fault
   carries `LogPath` / `LogNote` / `CallId`; an argument refusal ends with "Logged as <callId> in <path>.". The file is
   capped at 10 MB with one `<name>.old.log` rollover, and files older than 7 days are pruned at server start.

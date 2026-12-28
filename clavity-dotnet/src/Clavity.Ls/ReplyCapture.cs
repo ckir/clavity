@@ -26,7 +26,7 @@ public static class ReplyCapture
     public const int Keep = 50;
 
     public static (string? Path, string? Error) Write(string dir, string cascadeId, int firstStepIndex, IReadOnlyList<CascadeStep> delta,
-        Action<string>? notPruned = null)
+        Action<string>? notPruned = null, Action<string, int>? deleted = null)
     {
         try
         {
@@ -43,7 +43,7 @@ public static class ReplyCapture
         }
         finally
         {
-            if (Prune(dir, Keep) is { } reason) notPruned?.Invoke(reason);   // after every write ATTEMPT (D-prune)
+            if (Prune(dir, Keep, deleted: deleted) is { } reason) notPruned?.Invoke(reason);   // after every write ATTEMPT (D-prune)
         }
     }
 
@@ -74,8 +74,10 @@ public static class ReplyCapture
     /// <summary>Delete all but the newest <paramref name="keep"/> <c>*.md</c> files that git does NOT track (issue 166: a user
     /// may commit replies with <c>git add -f</c>, and deleting those is data loss the consult guard then blames on the peer).
     /// Tracked files are never deleted and do not count toward <paramref name="keep"/>. Best-effort: never throws. Returns
-    /// null, or the reason why surplus files are still there.</summary>
-    public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null)
+    /// null, or the reason why surplus files are still there. <paramref name="deleted"/> gets the folder and the number of files
+    /// really deleted, when there were any.</summary>
+    public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null,
+        Action<string, int>? deleted = null)
     {
         try
         {
@@ -96,6 +98,7 @@ public static class ReplyCapture
             {
                 try { f.Delete(); } catch (Exception ex) { failed++; last = ex; /* best-effort */ }
             }
+            if (surplus.Count > failed) deleted?.Invoke(dir, surplus.Count - failed);
             return last is null ? null : NotPruned(dir, $"{failed} of {surplus.Count} surplus files could not be deleted, last error: {OneLine(last)}");
         }
         catch (Exception ex)

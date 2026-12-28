@@ -1544,6 +1544,58 @@ public class AgyAskIntegrationTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]    // agy's steps could not be read: the wait is still logged, without step fields
+    public async Task A_stall_logs_what_ended_the_wait_and_where_agy_was(bool probeFails)
+    {
+        var plan = new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true) };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(),
+            waitPlan: plan, throwOnProbeTrajectory: probeFails);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var log = new LsEventLog();
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, Events = log, IdleAbsoluteMax = TimeSpan.Zero });
+            await McpTools.AgyAsk(view, "stalls", new CollectingProgress<ProgressNotificationValue>());
+
+            var end = System.Text.Json.JsonDocument.Parse(log.Snapshot()[^1]).RootElement;
+            Assert.Equal("possible_modal_stall", end.GetProperty("outcome").GetString());
+            var wait = end.GetProperty("wait");
+            Assert.Equal("server", wait.GetProperty("ended_by").GetString());
+            Assert.True(wait.GetProperty("ms").GetInt64() < 60_000);   // the last wait, not our 120 s window
+            Assert.Equal(!probeFails, wait.TryGetProperty("last_kind", out _));
+            Assert.Equal(!probeFails, wait.TryGetProperty("steps", out _));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Deleted_reply_files_are_logged_with_their_number_and_folder()
+    {
+        var fake = new FakeAskLs("conv-1", "VERDICT: ok", TimeSpan.Zero, Array.Empty<CascadeStep>());
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            fake.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri };
+            var peer = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            var capture = Directory.CreateDirectory(Path.Combine(dir, "captures")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep + 2; i++)
+                foreach (var d in new[] { peer, capture }) File.WriteAllText(Path.Combine(d, $"old-{i}.md"), "x");
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, ReplyCaptureDir = capture });
+
+            await view.AskAsync("review it", expectTerminal: "VERDICT:");
+
+            var details = view.Events.Snapshot().Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement)
+                .Where(e => e.GetProperty("phase").GetString() == "prune").Select(e => e.GetProperty("detail").GetString()).ToArray();
+            Assert.Equal(new[] { $"3 deleted: {capture}", $"2 deleted: {peer}" }, details);   // the capture folder also got this ask's file
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task A_delivered_discipline_reply_says_that_the_peer_folder_could_not_be_pruned()
     {
@@ -3648,6 +3700,10 @@ public class AgyAskIntegrationTests
             Assert.All(progress, e => Assert.Equal("agy_ask", e.GetProperty("tool").GetString()));
             Assert.True(progress[0].GetProperty("dur_ms").GetInt64() >= 100);   // the stall window is 150 ms
             Assert.True(progress[1].GetProperty("dur_ms").GetInt64() >= progress[0].GetProperty("dur_ms").GetInt64());
+            var waits = progress.Select(e => e.GetProperty("wait")).ToArray();
+            Assert.All(waits, w => Assert.Equal("timer", w.GetProperty("ended_by").GetString()));
+            Assert.Equal(new[] { 1, 2 }, waits.Select(w => w.GetProperty("new_steps").GetInt32()));
+            Assert.Equal(5, waits[1].GetProperty("last_kind").GetInt32());
         }
         finally { Directory.Delete(dir, true); }
     }
