@@ -143,7 +143,7 @@ public class ReplyCaptureTests : IDisposable
 
         var reason = ReplyCapture.Prune(_dir, 2);
 
-        Assert.StartsWith($"not pruned: {_dir}: tracked files unknown: git exited 128", reason);
+        Assert.StartsWith($"not fully pruned: {_dir}: tracked files unknown: git exited 128", reason);
         Assert.Equal(4, Directory.GetFiles(_dir, "*.md").Length);
     }
 
@@ -187,6 +187,50 @@ public class ReplyCaptureTests : IDisposable
         Assert.Equal(4, Directory.GetFiles(real).Length);
     }
 
+    [Theory]
+    [InlineData("trailing-slash", 4)]     // a link path that ends in '/' names the target, not the link
+    [InlineData("dotdot-target", 4)]      // the link's "../" counts from where the link really is, not from the path used to reach it
+    [InlineData("link-out-of-repo", 2)]   // the real folder is outside the repository: nothing is tracked, so it is pruned
+    public void The_repository_is_looked_for_where_the_folder_really_is(string shape, int left)
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        string At(params string[] parts) => Path.Combine(new[] { _dir }.Concat(parts).ToArray());
+        string real, used;
+        if (shape == "trailing-slash")
+        {
+            real = At("mono", "pkg");
+            Directory.CreateDirectory(At("mono", ".git"));
+            Directory.CreateDirectory(real);
+            Directory.CreateSymbolicLink(At("link"), real);
+            used = At("link") + "/";
+        }
+        else if (shape == "dotdot-target")
+        {
+            real = At("real", "x", "mono", "pkg");
+            Directory.CreateDirectory(At("real", "x", "mono", ".git"));
+            Directory.CreateDirectory(real);
+            Directory.CreateDirectory(At("real", "x", "y"));
+            Directory.CreateSymbolicLink(At("real", "x", "y", "replies"), "../mono/pkg");
+            Directory.CreateSymbolicLink(At("a"), At("real", "x", "y"));
+            used = At("a", "replies");
+        }
+        else
+        {
+            real = At("outside");
+            Directory.CreateDirectory(At("repo", ".git"));
+            Directory.CreateDirectory(real);
+            Directory.CreateSymbolicLink(At("repo", "replies"), real);
+            used = At("repo", "replies");
+        }
+        Md(real, "f", 4, DateTime.UtcNow.AddHours(-1));
+
+        // git fails, as it does for a refused repository and for a folder outside one.
+        var reason = ReplyCapture.Prune(used, 2, (_, _) => new CommandResult(128, "", "fatal", false));
+
+        Assert.Equal(left, Directory.GetFiles(real, "*.md").Length);
+        Assert.Equal(left == 2, reason is null);
+    }
+
     [Fact]
     public void Prune_says_so_when_surplus_files_could_not_be_deleted()
     {
@@ -194,7 +238,7 @@ public class ReplyCaptureTests : IDisposable
         var locked = Path.Combine(_dir, "locked");
         Md(locked, "f", 4, DateTime.UtcNow.AddHours(-1));
         File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-        try { Assert.Contains("2 surplus files could not be deleted", ReplyCapture.Prune(locked, 2)); }
+        try { Assert.Contains("2 of 2 surplus files could not be deleted", ReplyCapture.Prune(locked, 2)); }
         finally { File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }
 
@@ -217,7 +261,7 @@ public class ReplyCaptureTests : IDisposable
         var (path, error) = ReplyCapture.Write(_dir, "abc", 1, new[] { Asst("r") }, r => reason = r);
         Assert.Null(error);   // the capture itself succeeded
         Assert.True(File.Exists(path));
-        Assert.StartsWith("not pruned", reason);
+        Assert.StartsWith("not fully pruned", reason);
     }
 
     [Fact]

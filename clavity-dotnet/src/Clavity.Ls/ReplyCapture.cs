@@ -88,14 +88,15 @@ public static class ReplyCapture
                 .Where(f => !tracked.Contains(f.Name.Normalize()))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .ThenByDescending(f => f.Name, StringComparer.Ordinal)
-                .Skip(keep);
+                .Skip(keep)
+                .ToList();
             var failed = 0;
             Exception? last = null;
             foreach (var f in surplus)
             {
                 try { f.Delete(); } catch (Exception ex) { failed++; last = ex; /* best-effort */ }
             }
-            return last is null ? null : NotPruned(dir, $"{failed} surplus files could not be deleted: {OneLine(last)}");
+            return last is null ? null : NotPruned(dir, $"{failed} of {surplus.Count} surplus files could not be deleted, last error: {OneLine(last)}");
         }
         catch (Exception ex)
         {
@@ -104,17 +105,17 @@ public static class ReplyCapture
     }
 
     /// <summary>Names the folder: two are pruned, and the reader has to know which one keeps growing.</summary>
-    private static string NotPruned(string dir, string why) => Clip($"not pruned: {dir}: {why}", 600);
+    private static string NotPruned(string dir, string why) => Clip($"not fully pruned: {dir}: {why}", 600);
 
     /// <summary>The names git tracks in <paramref name="dir"/>, or null with the reason when that cannot be known. Whether the
-    /// folder is inside a repository is decided by looking for a <c>.git</c>, never by git's answer: exit code 128 means both
+    /// folder is inside a repository is decided by looking for a <c>.git</c> above its REAL path, never by git's answer: exit code 128 means both
     /// "no repository" and "repository refused" (dubious ownership), and git says "not a git repository" for a broken
     /// <c>.git</c> file too. Outside a repository git is not started. A repository that has no <c>.git</c> above the folder
     /// (a bare one used with --work-tree) is not recognised.</summary>
     private static (HashSet<string>? Names, string? Refusal) TrackedNames(
         string dir, Func<ProcessStartInfo, TimeSpan, CommandResult> run)
     {
-        if (!HasGitAncestor(new DirectoryInfo(System.IO.Path.GetFullPath(dir)), 0)) return ([], null);
+        if (!HasGitAncestor(RealPath(System.IO.Path.GetFullPath(dir)))) return ([], null);
         string failure;
         try
         {
@@ -140,25 +141,50 @@ public static class ReplyCapture
     /// hold stdout open.</summary>
     public static ProcessStartInfo GitListCommand(string dir)
     {
-        var psi = new ProcessStartInfo("git") { StandardOutputEncoding = Encoding.UTF8 };
+        var psi = new ProcessStartInfo("git") { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         foreach (var a in new[] { "-c", "core.fsmonitor=false", "-C", dir, "ls-files", "-z" }) psi.ArgumentList.Add(a);
         foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
             psi.Environment.Remove(k);
         return psi;
     }
 
-    /// <summary>Whether the folder or any parent holds a <c>.git</c>, also behind each symlink on the way: git follows them.</summary>
-    private static bool HasGitAncestor(DirectoryInfo dir, int links)
+    private static bool HasGitAncestor(string realPath)
     {
-        if (links > 40) return true;   // a link cycle: assume a repository, so nothing is deleted
-        for (var d = dir; d is not null; d = d.Parent)
+        for (var d = realPath; d is not null; d = System.IO.Path.GetDirectoryName(d))
         {
-            var git = System.IO.Path.Combine(d.FullName, ".git");
+            var git = System.IO.Path.Combine(d, ".git");
             if (Directory.Exists(git) || File.Exists(git)) return true;   // a FILE in a worktree or submodule
-            if (d.LinkTarget is not null && d.ResolveLinkTarget(returnFinalTarget: false) is DirectoryInfo target
-                && HasGitAncestor(target, links + 1)) return true;
         }
         return false;
+    }
+
+    /// <summary>The full path with every symbolic link resolved, part by part, as the system does when git enters the folder.
+    /// A path text is not enough: a link may lead into a repository or out of one, and the ".." of a relative link counts from
+    /// where the link really is. Throws on a link cycle.</summary>
+    private static string RealPath(string fullPath)
+    {
+        char[] separators = { System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar };
+        var todo = new Stack<string>();
+        void Push(string path)
+        {
+            foreach (var part in path.Split(separators, StringSplitOptions.RemoveEmptyEntries).Reverse()) todo.Push(part);
+        }
+
+        var at = System.IO.Path.GetPathRoot(fullPath)!;
+        Push(fullPath[at.Length..]);
+        var links = 0;
+        while (todo.TryPop(out var part))
+        {
+            if (part == ".") continue;
+            if (part == "..") { at = System.IO.Path.GetDirectoryName(at) ?? at; continue; }
+            var next = System.IO.Path.Combine(at, part);
+            if (new DirectoryInfo(next).LinkTarget is not { } target) { at = next; continue; }
+            if (++links > 40) throw new IOException($"too many symbolic links: {fullPath}");
+            var root = System.IO.Path.GetPathRoot(target) ?? "";
+            if (root.Length > 0) at = root;   // else relative to the folder that holds the link, which is `at`
+            Push(target[root.Length..]);
+        }
+        return at;
     }
 
     /// <summary>A cascade id becomes part of a file name, so only ASCII letters, digits and '-' are accepted.</summary>

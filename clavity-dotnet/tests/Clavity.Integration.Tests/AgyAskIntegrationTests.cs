@@ -1561,7 +1561,7 @@ public class AgyAskIntegrationTests
 
             var reply = await view.AskAsync("review it", expectTerminal: "VERDICT:");
 
-            Assert.StartsWith($"not pruned: {replies}: ", reply.NotPruned);
+            Assert.StartsWith($"not fully pruned: {replies}: ", reply.NotPruned);
             Assert.Single(view.Events.Snapshot(), l => l.Contains("\"prune_skip\""));   // pruned once, not again in the finally
         }
         finally { Directory.Delete(dir, true); }
@@ -1584,7 +1584,7 @@ public class AgyAskIntegrationTests
             for (var i = 0; i < ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(capture, $"more-{i}.md"), "x");
             var reply = await view.AskAsync("two");
 
-            Assert.StartsWith($"not pruned: {capture}: ", reply.NotPruned);
+            Assert.StartsWith($"not fully pruned: {capture}: ", reply.NotPruned);
             Assert.Single(view.Events.Snapshot(), l => l.Contains("\"prune_skip\""));
         }
         finally { Directory.Delete(dir, true); }
@@ -2087,6 +2087,8 @@ public class AgyAskIntegrationTests
             var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => view.AskAsync("probe dies"));
             Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
             Assert.Null(ex.Diagnostic);             // fail-toward stall with a null diagnostic (no 2nd network hit)
+            Assert.Contains("NOT known whether agy progressed", ex.Report.Hint);   // nothing was read, so nothing is claimed
+            Assert.DoesNotContain("pauses this long", ex.Report.Hint);             // ...nor is a longer window advised
             Assert.Equal(2, fake.TrajectoryCalls);  // pre-send before-trajectory + the failing probe ONLY
         }
         finally { Directory.Delete(dir, true); }

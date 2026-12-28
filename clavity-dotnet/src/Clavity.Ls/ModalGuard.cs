@@ -86,12 +86,13 @@ public sealed class SurfacingModalGuard : IModalGuard
                 $"test / subagent that emits no intermediate step), OR {background} (a finished turn would have been delivered, so " +
                 "here agy's last step is not a completed reply) - the step-count signal cannot distinguish them.",
         };
-        var knob = stall is { ServerEndedWait: true }
-            ? "agy's server ended this wait with its own inactivity timeout, so raising CLAVITY_AGY_IDLE_STALL_SECONDS would not help."
-            : "If your workload regularly pauses this long, raise CLAVITY_AGY_IDLE_STALL_SECONDS.";
+        var knob = stall is { LastStepIsFinishedTool: null } ? ""   // nothing was measured, so no setting can be advised
+            : stall is { ServerEndedWait: true }
+            ? "agy's server ended this wait with its own inactivity timeout, so raising CLAVITY_AGY_IDLE_STALL_SECONDS would not help. "
+            : "If your workload regularly pauses this long, raise CLAVITY_AGY_IDLE_STALL_SECONDS. ";
         return $"{what} Check agy_status, and read the peerFile if this reply names one: agy may still finish. Inspect agy (agy_look " +
                "for its last step; e.g. flaui-mcp for the tab - but confirm the tab is THIS workspace's agy). " +
-               $"{knob} Do NOT silently retry.";
+               $"{knob}Do NOT silently retry.";
     }
 
     /// <summary>Invariant culture: the hint is read by an agent, and a comma decimal would look like a thousands separator.</summary>
