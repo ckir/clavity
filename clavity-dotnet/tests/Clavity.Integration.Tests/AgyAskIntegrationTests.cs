@@ -1545,6 +1545,40 @@ public class AgyAskIntegrationTests
     }
 
     [Fact]
+    public async Task A_link_swapped_in_during_the_ask_does_not_lead_the_pruning_to_other_files()
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var plan = new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false) };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            fake.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri };
+            var notes = Directory.CreateDirectory(Path.Combine(dir, "notes")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep + 3; i++) File.WriteAllText(Path.Combine(notes, $"note-{i}.md"), "x");
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog, TimeProvider = time, IdleStallWindow = TimeSpan.FromMinutes(1), IdleAbsoluteMax = TimeSpan.Zero,
+            });
+
+            var ask = view.AskAsync("review it", expectTerminal: "VERDICT:");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1);
+            var replies = Path.Combine(ws, ".clavity", "scratch", "agy-replies");
+            Directory.Delete(replies);   // created by the ask, still empty
+            Directory.CreateSymbolicLink(replies, notes);
+            time.Advance(TimeSpan.FromMinutes(1));
+            await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+
+            Assert.Equal(ReplyCapture.Keep + 3, Directory.GetFiles(notes).Length);
+            Assert.Single(view.Events.Snapshot(), l => l.Contains("is a symbolic link"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public async Task The_reported_wait_leaves_out_the_time_the_probe_after_it_took()
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);

@@ -76,26 +76,16 @@ public static class ReplyCapture
     /// Tracked files are never deleted and do not count toward <paramref name="keep"/>. Best-effort: never throws. Returns
     /// null, or the reason why surplus files are still there. <paramref name="deleted"/> gets the folder and the number of files
     /// really deleted, when there were any.</summary>
-    /// <param name="within">Set when the folder's place is fixed inside a workspace: a symbolic link below that root then stops the
-    /// pruning. A repository can ship such a link, and it may lead to files that are nobody's replies.</param>
     public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null,
-        Action<string, int>? deleted = null, string? within = null)
+        Action<string, int>? deleted = null)
     {
         try
         {
             if (!Directory.Exists(dir)) return null;
             var files = new DirectoryInfo(dir).GetFiles("*.md");
             if (files.Length <= keep) return null;   // nothing can be surplus, so git is not asked
-            // One path for the search, git and the check below. GetFullPath first, because that is how .NET found the files.
-            var full = System.IO.Path.GetFullPath(dir);
-            var real = RealPath(full);
-            if (within is not null)
-            {
-                var root = System.IO.Path.GetFullPath(within);
-                if (real != System.IO.Path.Combine(RealPath(root), System.IO.Path.GetRelativePath(root, full)))
-                    return NotPruned(dir, $"a symbolic link inside {root} leads to it, so its files may not be replies");
-            }
-            var (tracked, refusal) = TrackedNames(real, run ?? BoundedProcess.Run);
+            // One path for the search and for git. GetFullPath first, because that is how .NET found the files.
+            var (tracked, refusal) = TrackedNames(RealPath(System.IO.Path.GetFullPath(dir)), run ?? BoundedProcess.Run);
             if (tracked is null) return NotPruned(dir, refusal!);
             var surplus = files
                 .Where(f => !tracked.Contains(f.Name.Normalize()))
@@ -119,7 +109,7 @@ public static class ReplyCapture
     }
 
     /// <summary>Names the folder: two are pruned, and the reader has to know which one keeps growing.</summary>
-    private static string NotPruned(string dir, string why) => Clip($"not fully pruned: {dir}: {why}", 600);
+    public static string NotPruned(string dir, string why) => Clip($"not fully pruned: {dir}: {why}", 600);
 
     /// <summary>The names git tracks in <paramref name="dir"/>, or null with the reason when that cannot be known. Whether the
     /// folder is inside a repository is decided by looking for a <c>.git</c> above its real path, never by git's answer: exit code 128 means both
@@ -162,6 +152,7 @@ public static class ReplyCapture
         foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
             psi.Environment.Remove(k);
         psi.Environment["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "1";   // else git misses a repository above a mount that HasGitAncestor finds
+        psi.Environment["LC_ALL"] = "C";   // the "dubious ownership" text is looked for in English
         return psi;
     }
 

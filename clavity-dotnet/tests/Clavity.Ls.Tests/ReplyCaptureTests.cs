@@ -220,7 +220,11 @@ public class ReplyCaptureTests : IDisposable
 
         var reason = PeerReplyFile.PruneFolder(Path.Combine(ws, ".clavity", "scratch", "agy-replies", "c-1.md"));
 
-        Assert.Contains("symbolic link inside", reason);
+        Assert.Contains("is a symbolic link", reason);
+        File.WriteAllText(Path.Combine(ws, ".clavity", ".gitignore"), "*\n");
+        var (path, _, status) = PeerReplyFile.Prepare(ws, "c", 1);   // nor is the peer asked to write there
+        Assert.Null(path);
+        Assert.Contains("is a symbolic link", status);
         Assert.Equal(ReplyCapture.Keep + 3, Directory.GetFiles(target, "*.md").Length);
     }
 
@@ -234,6 +238,18 @@ public class ReplyCaptureTests : IDisposable
 
         Assert.Null(PeerReplyFile.PruneFolder(Path.Combine(_dir, "ws", ".clavity", "scratch", "agy-replies", "c-1.md")));
         Assert.Equal(ReplyCapture.Keep, Directory.GetFiles(replies, "*.md").Length);
+    }
+
+    [Fact]
+    public void Dubious_ownership_is_named_and_git_is_told_to_say_it_in_English()
+    {
+        Md(_dir, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateDirectory(Path.Combine(_dir, ".git"));
+        var reason = ReplyCapture.Prune(_dir, 2, (_, _) => new CommandResult(128, "", "fatal: detected dubious ownership in repository", false));
+        Assert.EndsWith("git exited 128: dubious ownership", reason);
+        var env = ReplyCapture.GitListCommand(_dir).Environment;
+        Assert.Equal("C", env["LC_ALL"]);
+        Assert.Equal("1", env["GIT_DISCOVERY_ACROSS_FILESYSTEM"]);
     }
 
     [Fact]

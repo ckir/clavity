@@ -184,7 +184,8 @@ CLAUDE_CONFIG_DIR=~/.claude-profiles/test clavity-ls start ~/path/to/your/projec
   `last_kind` (14 = user, 15 = assistant, anything else = a tool step) and `last_status` (3 = done, 8 = being written) at
   that moment. `timer` means this server's stall window or total budget ran out; `server` means agy's own server ended the
   wait early, after 30 s without activity. `new_steps` leaves out the ask itself; the four step fields are missing when
-  agy's steps could not be read. A stall's end line repeats the `wait` of its last `progress` line. `prune` and `prune_skip` lines say how many old reply files were deleted, or
+  agy's steps could not be read. A stall's end line repeats the `wait` of its last `progress` line, unless
+  agy's steps could not be read: that wait has no `progress` line of its own. `prune` and `prune_skip` lines say how many old reply files were deleted, or
   why they were not, and in which folder. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
   A fault reply carries `logPath` (or `logNote` when the log is memory-only) and `callId`; an `agy_status` fault
   carries `LogPath` / `LogNote` / `CallId`; an argument refusal ends with "Logged as <callId> in <path>.". The file is
