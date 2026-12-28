@@ -343,9 +343,11 @@ public sealed class LsEventLogTests : IDisposable
     {
         // The schema IS the privacy guarantee: a prompt, a reply, an endpoint file or a CSRF token has no field to ride in.
         var members = typeof(LsEvent).GetProperties().Select(p => p.Name).OrderBy(n => n).ToArray();
-        // Detail (issue #156) is the one free-text member. It is safe only because its sole writer records the MESSAGE-FREE
-        // form of an exception (type chain, file name, frames); McpToolsRunAsyncTests pins that a secret in the message
-        // never reaches the log line.
+        // Detail is the one free-text member, and it is only as safe as its writers. There are two:
+        // - an unexpected error (issue #156) records the MESSAGE-FREE form of an exception (type chain, file name, frames);
+        //   McpToolsRunAsyncTests pins that a secret in the message never reaches the log line;
+        // - pruning the reply folders (issue 166) records a count, a folder path, and git's or the file system's error text.
+        //   It handles file names only and never reads a reply, a prompt or the endpoint file.
         Assert.Equal(new[] { "Call", "Detail", "DurMs", "EndpointSrc", "Model", "ModelSrc", "Outcome", "Phase", "Tool", "Ts", "Wait" }, members);
         // The nested wait record: numbers, and one string that only ever says "timer" or "server".
         Assert.Equal(new[] { "EndedBy", "LastKind", "LastStatus", "Ms", "NewSteps", "Steps" },
