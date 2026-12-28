@@ -25,7 +25,8 @@ public static class ReplyCapture
     /// <summary>Files kept per directory - a COUNT, not an age: a long session would defeat an age rule (D-prune).</summary>
     public const int Keep = 50;
 
-    public static (string? Path, string? Error) Write(string dir, string cascadeId, int firstStepIndex, IReadOnlyList<CascadeStep> delta)
+    public static (string? Path, string? Error) Write(string dir, string cascadeId, int firstStepIndex, IReadOnlyList<CascadeStep> delta,
+        Action<string>? notPruned = null)
     {
         try
         {
@@ -42,7 +43,7 @@ public static class ReplyCapture
         }
         finally
         {
-            Prune(dir, Keep);   // after every write ATTEMPT (D-prune)
+            if (Prune(dir, Keep) is { } reason) notPruned?.Invoke(reason);   // after every write ATTEMPT (D-prune)
         }
     }
 

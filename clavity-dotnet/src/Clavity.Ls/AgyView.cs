@@ -348,7 +348,7 @@ public sealed class AgyView
                 var projected = BoundedView.ProjectAskReply(full.CascadeId, delta);
                 var (checkText, endedOnTool) = BoundedView.TrailingAnswer(delta);
                 var (replyFile, captureError) = _options.ReplyCaptureDir is { } captureDir
-                    ? ReplyCapture.Write(captureDir, cascadeId, before, delta)
+                    ? ReplyCapture.Write(captureDir, cascadeId, before, delta, RecordNotPruned)
                     : (null, null);
                 var judged = Evaluate13b(projected with
                 {
@@ -376,7 +376,7 @@ public sealed class AgyView
                 // D-prune, its own event: WHENEVER a peer file was requested - also when the wait timed out, was
                 // cancelled or threw, so a run of failed asks cannot let peer files grow without bound (plan panel R1, SF1).
                 if (peerFile is not null && ReplyCapture.Prune(Path.GetDirectoryName(peerFile)!, ReplyCapture.Keep) is { } notPruned)
-                    Events.Record("agy_ask", "prune_skip", outcome: "not_pruned", detail: notPruned);
+                    RecordNotPruned(notPruned);
             }
         }
     }
@@ -481,6 +481,7 @@ public sealed class AgyView
         var start = _time.GetUtcNow();
         var lastProgress = before + 1;               // F5: +1 discounts our own injected Kind-14 user step.
         CascadeTrajectory? lastProbe = null;          // R5 F10: last successfully-fetched trajectory, reused for the diagnostic.
+        var windowStart = start;                      // when the CURRENT wait began: a stall report says how long it lasted.
         var window = 0;                               // report counter: the ONLY monotonic value we can offer a progress sink.
         // ROADMAP section 108: when the wait first saw the CURRENT last step generating, and at which step count. A new step
         // (a different total) restarts the clock; a step that is no longer generating clears it.
@@ -488,6 +489,7 @@ public sealed class AgyView
 
         while (true)
         {
+            windowStart = _time.GetUtcNow();
             var windowSecs = stallWindow;
             var windowWasBudgetClamped = false;
             if (absoluteMax > TimeSpan.Zero)
@@ -496,7 +498,7 @@ public sealed class AgyView
                 if (remaining <= TimeSpan.Zero)
                 {
                     if (lastProbe is not null && TurnEnded(lastProbe, before)) return true;
-                    throw BuildModalHang(lastProbe, before, start, IdleLimit.AbsoluteMax, stallWindow);
+                    throw BuildModalHang(lastProbe, before, start, IdleLimit.AbsoluteMax, stallWindow, windowStart);
                 }
                 // Remember HERE, where the clamp is actually decided, that the BUDGET rather than the stall
                 // window is what bounds this wait. The label below used to re-derive this by re-reading the
@@ -557,7 +559,7 @@ public sealed class AgyView
                 // runs on the OUTER token, so a caller-cancel arriving as RpcException{Cancelled} here must PROPAGATE
                 // as a cancellation, never be reclassified as possible_modal (F3) — otherwise the method's documented
                 // "a caller cancel never becomes possible_modal" guarantee would break on this narrow timing window.
-                throw BuildModalHang(null, before, start, IdleLimit.Stall, stallWindow);
+                throw BuildModalHang(null, before, start, IdleLimit.Stall, stallWindow, windowStart);
             }
             lastProbe = probe;
             var total = probe.Steps.Count;
@@ -645,12 +647,12 @@ public sealed class AgyView
                 // Honest label (agy panel R3): a budget-clamped window that elapsed with no progress ended because the
                 // TOTAL budget ran out — NOT a stall. Reporting Stall would send the operator to the wrong knob
                 // (CLAVITY_AGY_IDLE_STALL_SECONDS) when CLAVITY_AGY_IDLE_MAX_SECONDS is the binding cap.
-                throw BuildModalHang(probe, before, start, IdleLimit.AbsoluteMax, stallWindow);
+                throw BuildModalHang(probe, before, start, IdleLimit.AbsoluteMax, stallWindow, windowStart);
             // The cap itself is spent (NOT merely vetoed by a quota stop, which is an ordinary stall): its own label and knob.
             else if (generationCapSpent)
-                throw BuildModalHang(probe, before, start, IdleLimit.GenerationCap, stallWindow);
+                throw BuildModalHang(probe, before, start, IdleLimit.GenerationCap, stallWindow, windowStart);
             else
-                throw BuildModalHang(probe, before, start, IdleLimit.Stall, stallWindow);
+                throw BuildModalHang(probe, before, start, IdleLimit.Stall, stallWindow, windowStart);
         }
     }
 
@@ -664,6 +666,10 @@ public sealed class AgyView
         var last = trajectory.Steps[^1];
         return last.Kind == StepKind.AssistantKind && last.Status == StepKind.GeneratingStatus;
     }
+
+    /// <summary>A reply folder kept its surplus files because the tracked ones could not be told apart (issue 166): it now grows
+    /// until that is fixed, so the reason goes to the event log.</summary>
+    private void RecordNotPruned(string reason) => Events.Record("agy_ask", "prune_skip", outcome: "not_pruned", detail: reason);
 
     /// <summary>The trajectory has grown past our own injected user step (index <paramref name="before"/>) and its LAST step is a
     /// tool step that is DONE: no step is running, yet the turn is not over (issue 166: agy went on and finished its reply).
@@ -692,12 +698,12 @@ public sealed class AgyView
     /// <summary>Build the possible_modal exception from an ALREADY-FETCHED trajectory (null => null diagnostic). PURE
     /// + synchronous: it makes NO network call, so it cannot fail with a transient RpcException that would escape to
     /// the central channel_down catch (agy panel R4/R5 — F8/F10). Elapsed = the TOTAL wait since start.</summary>
-    private AgyModalHangException BuildModalHang(CascadeTrajectory? trajectory, int before, DateTimeOffset start, string limit, TimeSpan stallWindow)
+    private AgyModalHangException BuildModalHang(CascadeTrajectory? trajectory, int before, DateTimeOffset start, string limit, TimeSpan stallWindow, DateTimeOffset windowStart)
     {
         var diag = trajectory is null ? null : BuildTimeoutDiagnostic(trajectory, before);
         return new AgyModalHangException(
             _modalGuard.OnLsTimeout("WaitForConversationFullyIdle", _time.GetUtcNow() - start, limit,
-                new StallContext(stallWindow, trajectory is not null && EndsOnFinishedToolStep(trajectory, before))), diag);
+                new StallContext(stallWindow, _time.GetUtcNow() - windowStart, trajectory is not null && EndsOnFinishedToolStep(trajectory, before))), diag);
     }
 
     /// <summary>Where agy stopped, from an already-fetched trajectory: agy-produced step count (discounting our

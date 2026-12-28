@@ -44,9 +44,9 @@ public class ModalGuardTests
     public void Stall_report_states_the_window_and_the_total_as_separate_labelled_figures()
     {
         var report = new SurfacingModalGuard().OnLsTimeout("WaitForConversationFullyIdle", TimeSpan.FromSeconds(600.4),
-            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), LastStepIsFinishedTool: false));
+            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(30), LastStepIsFinishedTool: false));
 
-        Assert.Contains("within the 120 s stall window (600 s since the ask was sent)", report.Hint);
+        Assert.Contains("for the last 30 s (stall window 120 s; 600 s since the ask was sent)", report.Hint);
         Assert.DoesNotContain("between two steps", report.Hint);
     }
 
@@ -54,7 +54,7 @@ public class ModalGuardTests
     public void Stall_report_after_a_finished_tool_step_names_the_between_steps_case_and_drops_the_long_step_one()
     {
         var report = new SurfacingModalGuard().OnLsTimeout("WaitForConversationFullyIdle", TimeSpan.FromSeconds(600.4),
-            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), LastStepIsFinishedTool: true));
+            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(120), LastStepIsFinishedTool: true));
 
         Assert.Contains("between two steps", report.Hint);
         Assert.Contains("modal", report.Hint, StringComparison.OrdinalIgnoreCase);

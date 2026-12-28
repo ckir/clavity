@@ -1399,7 +1399,8 @@ public class AgyAskIntegrationTests
     // ---- ROADMAP section 108 Phase 1: what the stall report says about the last step, and where the reply will be ----
 
     private static async Task<AgyModalHangException> StallAsync(
-        CascadeStep? last, string? expectTerminal = null, Action<FakeAskLs>? arrange = null, string? dirOverride = null)
+        CascadeStep? last, string? expectTerminal = null, Action<FakeAskLs>? arrange = null, string? dirOverride = null,
+        LsEventLog? events = null)
     {
         var plan = last is null
             ? new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false) }
@@ -1415,6 +1416,7 @@ public class AgyAskIntegrationTests
                 CliLogPath = cliLog,
                 IdleStallWindow = TimeSpan.FromMilliseconds(150),
                 IdleAbsoluteMax = TimeSpan.Zero,
+                Events = events ?? new LsEventLog(),
             });
             return await Assert.ThrowsAsync<AgyModalHangException>(
                 () => view.AskAsync("review it", expectTerminal: expectTerminal));
@@ -1463,7 +1465,7 @@ public class AgyAskIntegrationTests
         var ex = await StallAsync(new CascadeStep { Kind = kind, Status = status });
         Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
         Assert.Equal(named, ex.Report.Hint.Contains("between two steps"));
-        Assert.Contains(" s stall window (", ex.Report.Hint);   // the configured window reached the hint
+        Assert.Contains("(stall window 0.15 s; ", ex.Report.Hint);   // the configured window reached the hint
     }
 
     [Fact]
@@ -1476,6 +1478,37 @@ public class AgyAskIntegrationTests
             var ex = await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
                 f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri });
             Assert.Equal(Path.Combine(ws, ".clavity", "scratch", "agy-replies", "conv-1-0.md"), ex.PeerFile);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_stall_hint_reports_the_last_wait_not_the_whole_ask()
+    {
+        // Issue 166's own shape: progress first, then one silent window. 600 s silent of 1200 s in total.
+        var plan = new[]
+        {
+            new FakeAskLs.WaitStep(AppendSteps: 1, GoesIdle: false),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false),
+        };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog,
+                TimeProvider = time,
+                IdleStallWindow = TimeSpan.FromMinutes(10),
+                IdleAbsoluteMax = TimeSpan.Zero,
+            });
+            var ask = view.AskAsync("progress then silence");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1); time.Advance(TimeSpan.FromMinutes(10));
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 2); time.Advance(TimeSpan.FromMinutes(10));
+            var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+            Assert.Contains("for the last 600 s (stall window 600 s; 1200 s since the ask was sent)", ex.Report.Hint);
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -1511,6 +1544,33 @@ public class AgyAskIntegrationTests
                 f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri });
 
             Assert.Equal(committed ? ReplyCapture.Keep + 5 : ReplyCapture.Keep, Directory.GetFiles(replies, "*.md").Length);
+        }
+        finally
+        {
+            // git writes its object files read-only, and Windows refuses to delete those.
+            foreach (var f in new DirectoryInfo(dir).GetFiles("*", SearchOption.AllDirectories)) f.Attributes = FileAttributes.Normal;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task An_ask_that_could_not_prune_the_reply_folder_records_why()
+    {
+        var dir = TempDir();
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            var replies = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            for (var i = 0; i <= ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(replies, $"old-{i}.md"), "x");
+            File.WriteAllText(Path.Combine(ws, ".git"), "gitdir: " + Path.Combine(ws, "gone"));   // a repository git cannot read
+            var events = new LsEventLog();
+
+            await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
+                f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri }, events: events);
+
+            Assert.Equal(ReplyCapture.Keep + 1, Directory.GetFiles(replies, "*.md").Length);
+            var skip = Assert.Single(events.Snapshot(), l => l.Contains("\"prune_skip\""));
+            Assert.Contains("git exited 128", skip);
         }
         finally { Directory.Delete(dir, true); }
     }

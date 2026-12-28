@@ -28,9 +28,10 @@ public static class IdleLimit
 public sealed record ModalGuardReport(string Operation, TimeSpan Elapsed, string Hint, string Limit);
 
 /// <summary>What a stall report needs beyond the total elapsed time (issue 166): the configured stall
-/// <paramref name="Window"/>, and whether agy's last step is a tool step that already FINISHED - then no step is running, and
+/// <paramref name="Window"/>, how long the last wait really lasted (<paramref name="LastWait"/> - shorter than the window when the
+/// SERVER ended it with its own inactivity timeout), and whether agy's last step is a tool step that already FINISHED - then no step is running, and
 /// agy may simply not have shown its next one yet.</summary>
-public readonly record struct StallContext(TimeSpan Window, bool LastStepIsFinishedTool);
+public readonly record struct StallContext(TimeSpan Window, TimeSpan LastWait, bool LastStepIsFinishedTool);
 
 /// <summary>Invoked when a bounded LS wait times out (a possible terminal-modal hang, or the absolute-max
 /// backstop). A seam: the real inspection is deferred to Claude's runtime, so the shipped impl only produces a
@@ -64,7 +65,7 @@ public sealed class SurfacingModalGuard : IModalGuard
     {
         // The window and the total are labelled separately: a bare total here read as the limit (issue 166).
         var when = stall is { } c
-            ? $"within the {Seconds(c.Window, "0.###")} s stall window ({Seconds(elapsed, "0")} s since the ask was sent)"
+            ? $"for the last {Seconds(c.LastWait, "0.#")} s (stall window {Seconds(c.Window, "0.###")} s; {Seconds(elapsed, "0")} s since the ask was sent)"
             : $"within the stall window ({Seconds(elapsed, "0")} s since the ask was sent)";
         var causes = stall is { LastStepIsFinishedTool: true }
             ? "agy's last step is a tool step that already finished, so no step is running: agy may be between two steps and " +

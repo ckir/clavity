@@ -19,7 +19,13 @@ namespace Clavity.Ls.Tests;
 public class ReplyCaptureTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "rc-" + Guid.NewGuid().ToString("N"));
-    public void Dispose() { if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true); }
+    public void Dispose()
+    {
+        if (!Directory.Exists(_dir)) return;
+        // git writes its object files read-only, and Windows refuses to delete those.
+        foreach (var f in new DirectoryInfo(_dir).GetFiles("*", SearchOption.AllDirectories)) f.Attributes = FileAttributes.Normal;
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private static CascadeStep User(string t) => new() { Kind = 14, UserInput = new CascadeUserInput { Text = t } };
     private static CascadeStep Asst(string t) => new() { Kind = 15, AssistantOutput = new CascadeAssistantOutput { Text = t } };
@@ -165,6 +171,18 @@ public class ReplyCaptureTests : IDisposable
 
         Assert.Equal(4, Directory.GetFiles(inRepo).Length);
         Assert.Equal(new[] { "f2.md", "f3.md" }, Names(outside));
+    }
+
+    [Fact]
+    public void Write_passes_on_why_the_folder_was_not_pruned()
+    {
+        Md(_dir, "f", ReplyCapture.Keep + 1, DateTime.UtcNow.AddHours(-1));
+        File.WriteAllText(Path.Combine(_dir, ".git"), "gitdir: " + Path.Combine(_dir, "gone"));
+        string? reason = null;
+        var (path, error) = ReplyCapture.Write(_dir, "abc", 1, new[] { Asst("r") }, r => reason = r);
+        Assert.Null(error);   // the capture itself succeeded
+        Assert.True(File.Exists(path));
+        Assert.StartsWith("not pruned", reason);
     }
 
     [Fact]
