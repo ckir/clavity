@@ -346,7 +346,8 @@ public sealed class LsEventLogTests : IDisposable
         // Detail is the one free-text member, and it is only as safe as its writers. There are two:
         // - an unexpected error (issue #156) records the MESSAGE-FREE form of an exception (type chain, file name, frames);
         //   McpToolsRunAsyncTests pins that a secret in the message never reaches the log line;
-        // - pruning the reply folders (issue 166) records a count, a folder path, and git's or the file system's error text.
+        // - pruning the reply folders (issue 166) records a count, a folder path, git's exit code or the file
+        //   system's error text.
         //   It handles file names only and never reads a reply, a prompt or the endpoint file.
         Assert.Equal(new[] { "Call", "Detail", "DurMs", "EndpointSrc", "Model", "ModelSrc", "Outcome", "Phase", "Tool", "Ts", "Wait" }, members);
         // The nested wait record: numbers, and one string that only ever says "timer" or "server".

@@ -51,7 +51,8 @@ public sealed record AskReply(
     // THIS ask went to a different conversation than that reply did (the server follows the most recently active one). Null on the
     // first ask of a process, on an unchanged conversation and on every non-switch, so an ordinary reply carries no extra key.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PreviousCascadeId = null,
-    // Issue 166: why a reply folder still holds surplus files (git could not say which are tracked, or a delete failed). It grows
+    // Issue 166: why a reply folder still holds surplus files (git could not say which are tracked, a link leads
+    // to it, or a delete failed). It grows
     // on every ask until that is fixed, so the reply says it; null on every ordinary reply.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotPruned = null);
 

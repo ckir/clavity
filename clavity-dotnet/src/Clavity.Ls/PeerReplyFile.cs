@@ -45,12 +45,12 @@ public static class PeerReplyFile
         try
         {
             if (!ReplyCapture.IsSafeName(cascadeId)) return (null, null, "not requested: the cascade id is not safe in a file name");
-            var shield = System.IO.Path.Combine(root, ".clavity", ".gitignore");
-            if (!File.Exists(shield) || !File.ReadLines(shield).Any(l => l.Trim() == "*"))
-                return (null, null, $"not requested: {shield} does not hold a '*' line, so a reply file there could be committed");
             var dir = System.IO.Path.Combine(root, ".clavity", "scratch", "agy-replies");
             if (LinkIn(dir) is { } link)
                 return (null, null, $"not requested: {link} is a symbolic link, so a reply file could land outside the shielded folder");
+            var shield = System.IO.Path.Combine(root, ".clavity", ".gitignore");
+            if (!File.Exists(shield) || !File.ReadLines(shield).Any(l => l.Trim() == "*"))
+                return (null, null, $"not requested: {shield} does not hold a '*' line, so a reply file there could be committed");
             Directory.CreateDirectory(dir);
             return (System.IO.Path.Combine(dir, $"{cascadeId}-{firstStepIndex}.md"), Guid.NewGuid().ToString("N"), null);
         }
@@ -65,9 +65,16 @@ public static class PeerReplyFile
     public static string? PruneFolder(string path, Action<string, int>? deleted = null)
     {
         var dir = System.IO.Path.GetDirectoryName(path)!;
-        return LinkIn(dir) is { } link
-            ? ReplyCapture.NotPruned(dir, $"{link} is a symbolic link, so the files there may not be replies")
-            : ReplyCapture.Prune(dir, ReplyCapture.Keep, deleted: deleted);
+        try
+        {
+            if (LinkIn(dir) is { } link)
+                return ReplyCapture.NotPruned(dir, $"{link} is a symbolic link, so the files there may not be replies");
+        }
+        catch (Exception ex)
+        {
+            return ReplyCapture.NotPruned(dir, ReplyCapture.OneLine(ex));   // not known to be safe, so nothing is deleted
+        }
+        return ReplyCapture.Prune(dir, ReplyCapture.Keep, deleted: deleted);
     }
 
     /// <summary>The first of agy-replies, scratch and .clavity that is a symbolic link (or a junction), or null. A repository can

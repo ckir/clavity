@@ -142,8 +142,8 @@ public static class ReplyCapture
         return (null, "tracked files unknown: " + failure);
     }
 
-    /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed: with GIT_DIR set git
-    /// lists paths from the repository root and still exits 0, so no name would match. fsmonitor is off because its daemon can
+    /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed: a GIT_DIR that names
+    /// another repository makes git list that one and still exit 0, so no name would match. fsmonitor is off because its daemon can
     /// hold stdout open.</summary>
     public static ProcessStartInfo GitListCommand(string dir)
     {

@@ -206,23 +206,24 @@ public class ReplyCaptureTests : IDisposable
 
     [Theory]
     [InlineData("agy-replies")]
+    [InlineData("scratch")]
     [InlineData(".clavity")]
     public void A_link_inside_the_workspace_never_leads_the_pruning_to_other_files(string linked)
     {
         if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
         var notes = Path.Combine(_dir, "notes");
         var ws = Path.Combine(_dir, "ws");
-        var target = linked == ".clavity" ? Path.Combine(notes, "scratch", "agy-replies") : notes;
+        var replies = Path.Combine(ws, ".clavity", "scratch", "agy-replies");
+        var link = replies[..(replies.IndexOf(linked, StringComparison.Ordinal) + linked.Length)];
+        var target = notes + replies[link.Length..];
         Md(target, "n", ReplyCapture.Keep + 3, DateTime.UtcNow.AddHours(-1));
-        var link = linked == ".clavity" ? Path.Combine(ws, ".clavity") : Path.Combine(ws, ".clavity", "scratch", "agy-replies");
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
         Directory.CreateSymbolicLink(link, notes);
 
         var reason = PeerReplyFile.PruneFolder(Path.Combine(ws, ".clavity", "scratch", "agy-replies", "c-1.md"));
 
         Assert.Contains("is a symbolic link", reason);
-        File.WriteAllText(Path.Combine(ws, ".clavity", ".gitignore"), "*\n");
-        var (path, _, status) = PeerReplyFile.Prepare(ws, "c", 1);   // nor is the peer asked to write there
+        var (path, _, status) = PeerReplyFile.Prepare(ws, "c", 1);   // nor is the peer asked to write there; no shield is read first
         Assert.Null(path);
         Assert.Contains("is a symbolic link", status);
         Assert.Equal(ReplyCapture.Keep + 3, Directory.GetFiles(target, "*.md").Length);
