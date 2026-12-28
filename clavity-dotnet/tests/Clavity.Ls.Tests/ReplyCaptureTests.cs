@@ -7,6 +7,7 @@
 
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Clavity.Ls;
@@ -80,6 +81,112 @@ public class ReplyCaptureTests : IDisposable
         ReplyCapture.Prune(_dir, 2);
         Assert.Equal(new[] { "f3.md", "f4.md", "keep.txt" },
                      Directory.GetFiles(_dir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    // ---- issue 166: files git tracks are never pruned ----
+
+    private static void Git(string dir, params string[] args)
+    {
+        var psi = ReplyCapture.GitListCommand(dir);   // same scrubbed environment as the code under test
+        psi.ArgumentList.Clear();
+        foreach (var a in new[] { "-C", dir }.Concat(args)) psi.ArgumentList.Add(a);
+        var r = BoundedProcess.Run(psi, TimeSpan.FromSeconds(30));
+        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.StdErr}");
+    }
+
+    /// <summary>Files named prefix0..prefixN-1, each one minute newer than the one before.</summary>
+    private void Md(string dir, string prefix, int count, DateTime from)
+    {
+        Directory.CreateDirectory(dir);
+        for (var i = 0; i < count; i++)
+        {
+            var f = Path.Combine(dir, $"{prefix}{i}.md");
+            File.WriteAllText(f, "x");
+            File.SetLastWriteTimeUtc(f, from.AddMinutes(i));
+        }
+    }
+
+    private static string[] Names(string dir) =>
+        Directory.GetFiles(dir).Select(f => Path.GetFileName(f)!).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void Prune_never_deletes_a_tracked_file_and_does_not_count_it_toward_the_limit()
+    {
+        // The tracked files are the OLDEST, so the old rule deleted exactly these; and there are more of them than the limit,
+        // so a rule that counted them would keep no untracked file at all. The replies sit below the repository root.
+        var sub = Path.Combine(_dir, ".clavity", "scratch", "agy-replies");
+        var old = DateTime.UtcNow.AddDays(-2);
+        Md(sub, "tracked", 3, old);
+        File.WriteAllText(Path.Combine(sub, "caf\u00e9.md"), "x");
+        File.SetLastWriteTimeUtc(Path.Combine(sub, "caf\u00e9.md"), old);
+        Git(_dir, "init", "-q");
+        Git(_dir, "add", "-f", ".");
+        Md(sub, "new", 4, DateTime.UtcNow.AddHours(-1));
+
+        Assert.Null(ReplyCapture.Prune(sub, 2));
+
+        Assert.Equal(new[] { "caf\u00e9.md", "new2.md", "new3.md", "tracked0.md", "tracked1.md", "tracked2.md" }, Names(sub));
+    }
+
+    [Fact]
+    public void Prune_deletes_nothing_and_says_why_when_the_repository_cannot_be_read()
+    {
+        // A worktree-style .git FILE pointing nowhere: git exits 128 and says "not a git repository", as for no repository at all.
+        Md(_dir, "f", 4, DateTime.UtcNow.AddHours(-1));
+        File.WriteAllText(Path.Combine(_dir, ".git"), "gitdir: " + Path.Combine(_dir, "gone"));
+
+        var reason = ReplyCapture.Prune(_dir, 2);
+
+        Assert.StartsWith("not pruned, tracked files unknown: git exited 128", reason);
+        Assert.Equal(4, Directory.GetFiles(_dir, "*.md").Length);
+    }
+
+    public static TheoryData<string, Func<ProcessStartInfo, TimeSpan, CommandResult>> NoAnswer => new()
+    {
+        { "git missing", (_, _) => throw new System.ComponentModel.Win32Exception(2) },
+        { "timeout", (_, _) => new CommandResult(-1, "", "", true) },
+        { "output cut short on exit 0", (_, _) => new CommandResult(0, "", "", false, StdOutComplete: false) },
+        { "refused", (_, _) => new CommandResult(128, "", "fatal: detected dubious ownership", false) },
+    };
+
+    [Theory]
+    [MemberData(nameof(NoAnswer))]
+    public void Without_an_answer_from_git_Prune_deletes_only_outside_a_repository(
+        string _, Func<ProcessStartInfo, TimeSpan, CommandResult> run)
+    {
+        var inRepo = Path.Combine(_dir, "repo", "replies");
+        var outside = Path.Combine(_dir, "plain");
+        Md(inRepo, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Md(outside, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateDirectory(Path.Combine(_dir, "repo", ".git"));
+
+        Assert.NotNull(ReplyCapture.Prune(inRepo, 2, run));
+        Assert.Null(ReplyCapture.Prune(outside, 2, run));
+
+        Assert.Equal(4, Directory.GetFiles(inRepo).Length);
+        Assert.Equal(new[] { "f2.md", "f3.md" }, Names(outside));
+    }
+
+    [Fact]
+    public void Prune_does_not_start_git_when_nothing_can_be_surplus()
+    {
+        Md(_dir, "f", 2, DateTime.UtcNow.AddHours(-1));
+        Assert.Null(ReplyCapture.Prune(_dir, 2, (_, _) => throw new InvalidOperationException("git was started")));
+        Directory.CreateDirectory(Path.Combine(_dir, ".git"));
+        Assert.Null(ReplyCapture.Prune(_dir, 2, (_, _) => throw new InvalidOperationException("git was started")));
+    }
+
+    [Fact]
+    public void The_git_command_carries_no_inherited_GIT_variable()
+    {
+        const string name = "GIT_CLAVITY_TEST_PROBE";   // a name git ignores, so tests running in parallel are not affected
+        Environment.SetEnvironmentVariable(name, "1");
+        try
+        {
+            Assert.DoesNotContain(ReplyCapture.GitListCommand(".").Environment.Keys,
+                k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase));
+        }
+        finally { Environment.SetEnvironmentVariable(name, null); }
     }
 
     private static bool HasLoneSurrogate(string s)

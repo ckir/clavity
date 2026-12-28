@@ -6,6 +6,7 @@
 
 
 
+using System.Diagnostics;
 using System.Text;
 using Clavity.Ls.Proto;
 
@@ -66,13 +67,24 @@ public static class ReplyCapture
         return string.Concat(head, $"\n----- cut: {omitted} characters omitted -----\n", all.AsSpan(tailStart));
     }
 
-    /// <summary>Delete all but the newest <paramref name="keep"/> <c>*.md</c> files. Best-effort: never throws.</summary>
-    public static void Prune(string dir, int keep)
+    /// <summary>How long git may take to list the tracked files. It runs only when there is something to delete.</summary>
+    public static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Delete all but the newest <paramref name="keep"/> <c>*.md</c> files that git does NOT track (issue 166: a user
+    /// may commit replies with <c>git add -f</c>, and deleting those is data loss the consult guard then blames on the peer).
+    /// Tracked files are never deleted and do not count toward <paramref name="keep"/>. Best-effort: never throws. Returns
+    /// null, or the reason why it deleted nothing although there were surplus files.</summary>
+    public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null)
     {
         try
         {
-            if (!Directory.Exists(dir)) return;
-            var surplus = new DirectoryInfo(dir).GetFiles("*.md")
+            if (!Directory.Exists(dir)) return null;
+            var files = new DirectoryInfo(dir).GetFiles("*.md");
+            if (files.Length <= keep) return null;   // nothing can be surplus, so git is not asked
+            var (tracked, refusal) = TrackedNames(dir, run ?? BoundedProcess.Run);
+            if (tracked is null) return refusal;
+            var surplus = files
+                .Where(f => !tracked.Contains(f.Name.Normalize()))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .ThenByDescending(f => f.Name, StringComparer.Ordinal)
                 .Skip(keep);
@@ -80,8 +92,60 @@ public static class ReplyCapture
             {
                 try { f.Delete(); } catch { /* best-effort */ }
             }
+            return null;
         }
-        catch { /* best-effort: pruning never fails the ask */ }
+        catch (Exception ex)
+        {
+            return OneLine(ex);   // best-effort: pruning never fails the ask
+        }
+    }
+
+    /// <summary>The names git tracks directly in <paramref name="dir"/>, or null with the reason when that cannot be known.
+    /// When git gives no usable answer, the set is empty ONLY if no parent folder holds a <c>.git</c>: exit code 128 means both
+    /// "no repository" and "repository refused" (dubious ownership), and git says "not a git repository" for a broken
+    /// <c>.git</c> file too, so neither its exit code nor its message can make that distinction.</summary>
+    private static (HashSet<string>? Names, string? Refusal) TrackedNames(
+        string dir, Func<ProcessStartInfo, TimeSpan, CommandResult> run)
+    {
+        string failure;
+        try
+        {
+            var r = run(GitListCommand(dir), GitTimeout);
+            if (r is { ExitCode: 0, TimedOut: false, StdOutComplete: true })
+                // Case-insensitive and normalized: a wrong match only keeps a file, a missed one deletes a committed file.
+                return (r.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(n => n.Normalize())
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase), null);
+            failure = r.TimedOut ? "git timed out"
+                : !r.StdOutComplete ? "git's output was cut short"
+                : $"git exited {r.ExitCode}: {r.StdErr.Trim().ReplaceLineEndings(" ")}";
+        }
+        catch (Exception ex)
+        {
+            failure = OneLine(ex);   // git is not installed or cannot be started
+        }
+        return HasGitAncestor(dir) ? (null, Clip("not pruned, tracked files unknown: " + failure)) : ([], null);
+    }
+
+    /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed: with GIT_DIR set git
+    /// lists paths from the repository root and still exits 0, so no name would match. fsmonitor is off because its daemon can
+    /// hold stdout open.</summary>
+    public static ProcessStartInfo GitListCommand(string dir)
+    {
+        var psi = new ProcessStartInfo("git") { StandardOutputEncoding = Encoding.UTF8 };
+        foreach (var a in new[] { "-c", "core.fsmonitor=false", "-C", dir, "ls-files", "-z" }) psi.ArgumentList.Add(a);
+        foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
+            psi.Environment.Remove(k);
+        return psi;
+    }
+
+    private static bool HasGitAncestor(string dir)
+    {
+        for (var d = new DirectoryInfo(System.IO.Path.GetFullPath(dir)); d is not null; d = d.Parent)
+        {
+            var git = System.IO.Path.Combine(d.FullName, ".git");
+            if (Directory.Exists(git) || File.Exists(git)) return true;   // a FILE in a worktree or submodule
+        }
+        return false;
     }
 
     /// <summary>A cascade id becomes part of a file name, so only ASCII letters, digits and '-' are accepted.</summary>

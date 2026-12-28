@@ -42,7 +42,7 @@ public static class BoundedProcess
         {
             // The child is done. Normally the readers finish at once; a descendant holding the pipes only costs the grace.
             Task.WaitAll(readers, ReaderGrace);
-            return new CommandResult(process.ExitCode, Partial(stdout), Partial(stderr), false);
+            return new CommandResult(process.ExitCode, Partial(stdout), Partial(stderr), false, stdout.IsCompletedSuccessfully);
         }
 
         try
@@ -53,7 +53,7 @@ public static class BoundedProcess
         catch (InvalidOperationException) { /* it ended between the timeout and the kill */ }
         process.WaitForExit(TimeSpan.FromSeconds(5));
         Task.WaitAll(readers, ReaderGrace);
-        return new CommandResult(-1, Partial(stdout), Partial(stderr), true);
+        return new CommandResult(-1, Partial(stdout), Partial(stderr), true, stdout.IsCompletedSuccessfully);
     }
 
     private static string Partial(Task<string> t) => t.IsCompletedSuccessfully ? t.Result : "";

@@ -77,7 +77,9 @@ public interface IStartEffects
 }
 
 /// <summary>A captured process result.</summary>
-public sealed record CommandResult(int ExitCode, string StdOut, string StdErr, bool TimedOut);
+/// <param name="StdOutComplete">False when stdout did not reach EOF within the reader grace: <paramref name="StdOut"/> is then
+/// EMPTY although the child may have written output, so a caller for whom "no output" means something must check this.</param>
+public sealed record CommandResult(int ExitCode, string StdOut, string StdErr, bool TimedOut, bool StdOutComplete = true);
 
 /// <summary>The `clavity-ls start` and `clavity-ls agy` verbs. Exit codes: 2 for a bad argument or a missing folder, 1 for a
 /// refusal (a program missing, no terminal, agy ended before pairing), otherwise Claude's (or the agy script's) own.</summary>

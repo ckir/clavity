@@ -1452,6 +1452,20 @@ public class AgyAskIntegrationTests
         Assert.Null(ex.Diagnostic.LastStepTextLength);
     }
 
+    // Issue 166: the hint names the between-steps case only when the last step is a tool step that already finished.
+    [Theory]
+    [InlineData(21, DoneStatus, true)]
+    [InlineData(21, 8, false)]            // a tool step in any other state may still be running
+    [InlineData(15, 2, false)]            // an assistant step is never a tool step
+    [InlineData(14, DoneStatus, false)]   // nor is a user step
+    public async Task A_stall_hint_names_the_between_steps_case_only_after_a_finished_tool_step(int kind, int status, bool named)
+    {
+        var ex = await StallAsync(new CascadeStep { Kind = kind, Status = status });
+        Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
+        Assert.Equal(named, ex.Report.Hint.Contains("between two steps"));
+        Assert.Contains(" s stall window (", ex.Report.Hint);   // the configured window reached the hint
+    }
+
     [Fact]
     public async Task A_stalled_discipline_ask_names_the_peer_reply_file()
     {
@@ -1462,6 +1476,41 @@ public class AgyAskIntegrationTests
             var ex = await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
                 f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri });
             Assert.Equal(Path.Combine(ws, ".clavity", "scratch", "agy-replies", "conv-1-0.md"), ex.PeerFile);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData(true)]    // issue 166: the oldest replies are committed, so all of them survive the ask
+    [InlineData(false)]   // control: the same files, no repository - the ask prunes down to the newest Keep
+    public async Task A_discipline_ask_never_deletes_committed_reply_files(bool committed)
+    {
+        var dir = TempDir();
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            var replies = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep + 5; i++)
+            {
+                var f = Path.Combine(replies, $"old-{i}.md");
+                File.WriteAllText(f, "x");
+                File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-1).AddMinutes(i));
+            }
+            if (committed)
+            {
+                foreach (var args in new[] { new[] { "init", "-q" }, new[] { "add", "-f", ".clavity/scratch/agy-replies" } })
+                {
+                    var psi = ReplyCapture.GitListCommand(ws);
+                    psi.ArgumentList.Clear();
+                    foreach (var a in new[] { "-C", ws }.Concat(args)) psi.ArgumentList.Add(a);
+                    Assert.Equal(0, BoundedProcess.Run(psi, TimeSpan.FromSeconds(30)).ExitCode);
+                }
+            }
+
+            await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
+                f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri });
+
+            Assert.Equal(committed ? ReplyCapture.Keep + 5 : ReplyCapture.Keep, Directory.GetFiles(replies, "*.md").Length);
         }
         finally { Directory.Delete(dir, true); }
     }
