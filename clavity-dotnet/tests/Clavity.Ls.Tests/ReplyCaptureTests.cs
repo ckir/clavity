@@ -143,7 +143,7 @@ public class ReplyCaptureTests : IDisposable
 
         var reason = ReplyCapture.Prune(_dir, 2);
 
-        Assert.StartsWith("not pruned, tracked files unknown: git exited 128", reason);
+        Assert.StartsWith($"not pruned: {_dir}: tracked files unknown: git exited 128", reason);
         Assert.Equal(4, Directory.GetFiles(_dir, "*.md").Length);
     }
 
@@ -167,10 +167,45 @@ public class ReplyCaptureTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_dir, "repo", ".git"));
 
         Assert.NotNull(ReplyCapture.Prune(inRepo, 2, run));
-        Assert.Null(ReplyCapture.Prune(outside, 2, run));
+        Assert.Null(ReplyCapture.Prune(outside, 2, (_, _) => throw new InvalidOperationException("git was started")));
 
         Assert.Equal(4, Directory.GetFiles(inRepo).Length);
         Assert.Equal(new[] { "f2.md", "f3.md" }, Names(outside));
+    }
+
+    [Fact]
+    public void A_folder_reached_through_a_symlink_into_a_repository_counts_as_inside_it()
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        var real = Path.Combine(_dir, "mono", "pkg", "replies");
+        Md(real, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateDirectory(Path.Combine(_dir, "mono", ".git"));
+        Directory.CreateSymbolicLink(Path.Combine(_dir, "work"), Path.Combine(_dir, "mono", "pkg"));   // a PARENT is the link
+
+        Assert.NotNull(ReplyCapture.Prune(Path.Combine(_dir, "work", "replies"), 2, (_, _) => new CommandResult(-1, "", "", true)));
+
+        Assert.Equal(4, Directory.GetFiles(real).Length);
+    }
+
+    [Fact]
+    public void Prune_says_so_when_surplus_files_could_not_be_deleted()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess) return;   // mode bits do not stop root
+        var locked = Path.Combine(_dir, "locked");
+        Md(locked, "f", 4, DateTime.UtcNow.AddHours(-1));
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try { Assert.Contains("2 surplus files could not be deleted", ReplyCapture.Prune(locked, 2)); }
+        finally { File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    [Fact]
+    public void A_tracked_file_git_lists_with_a_path_is_still_recognised()
+    {
+        // MEASURED by the peer: with core.worktree set to a subfolder, git exits 0 and prints "sub/f0.md" for f0.md.
+        Md(_dir, "f", 4, DateTime.UtcNow.AddHours(-1));
+        Directory.CreateDirectory(Path.Combine(_dir, ".git"));
+        Assert.Null(ReplyCapture.Prune(_dir, 2, (_, _) => new CommandResult(0, "sub/f0.md\0", "", false)));
+        Assert.Equal(new[] { "f0.md", "f2.md", "f3.md" }, Names(_dir));
     }
 
     [Fact]

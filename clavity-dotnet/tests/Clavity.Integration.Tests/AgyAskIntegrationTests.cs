@@ -1513,6 +1513,83 @@ public class AgyAskIntegrationTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task A_stall_after_the_servers_own_timeout_reports_that_short_wait_and_not_our_window()
+    {
+        // The clock never moves during window 2, so the last wait is 0 s while the window is 600 s.
+        var plan = new[]
+        {
+            new FakeAskLs.WaitStep(AppendSteps: 1, GoesIdle: false),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true),
+        };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog,
+                TimeProvider = time,
+                IdleStallWindow = TimeSpan.FromMinutes(10),
+                IdleAbsoluteMax = TimeSpan.Zero,
+            });
+            var ask = view.AskAsync("server quits early");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1); time.Advance(TimeSpan.FromMinutes(10));
+            var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+            Assert.Contains("for the last 0 s (stall window 600 s; 600 s since the ask was sent)", ex.Report.Hint);
+            Assert.Contains("CLAVITY_AGY_IDLE_STALL_SECONDS would not help", ex.Report.Hint);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_delivered_discipline_reply_says_that_the_peer_folder_could_not_be_pruned()
+    {
+        var fake = new FakeAskLs("conv-1", "VERDICT: ok", TimeSpan.Zero, Array.Empty<CascadeStep>());
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            fake.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri };
+            var replies = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            for (var i = 0; i <= ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(replies, $"old-{i}.md"), "x");
+            File.WriteAllText(Path.Combine(ws, ".git"), "gitdir: " + Path.Combine(ws, "gone"));
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog });
+
+            var reply = await view.AskAsync("review it", expectTerminal: "VERDICT:");
+
+            Assert.StartsWith($"not pruned: {replies}: ", reply.NotPruned);
+            Assert.Single(view.Events.Snapshot(), l => l.Contains("\"prune_skip\""));   // pruned once, not again in the finally
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_delivered_reply_says_that_the_capture_folder_could_not_be_pruned()
+    {
+        var fake = new FakeAskLs("conv-1", "done", TimeSpan.Zero, Array.Empty<CascadeStep>());
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var capture = Directory.CreateDirectory(Path.Combine(dir, "captures")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(capture, $"old-{i}.md"), "x");
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, ReplyCaptureDir = capture });
+            Assert.Null((await view.AskAsync("one")).NotPruned);   // no repository: pruned as always, and nothing to say
+
+            File.WriteAllText(Path.Combine(capture, ".git"), "gitdir: " + Path.Combine(dir, "gone"));
+            for (var i = 0; i < ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(capture, $"more-{i}.md"), "x");
+            var reply = await view.AskAsync("two");
+
+            Assert.StartsWith($"not pruned: {capture}: ", reply.NotPruned);
+            Assert.Single(view.Events.Snapshot(), l => l.Contains("\"prune_skip\""));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Theory]
     [InlineData(true)]    // issue 166: the oldest replies are committed, so all of them survive the ask
     [InlineData(false)]   // control: the same files, no repository - the ask prunes down to the newest Keep

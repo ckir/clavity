@@ -74,7 +74,7 @@ public static class ReplyCapture
     /// <summary>Delete all but the newest <paramref name="keep"/> <c>*.md</c> files that git does NOT track (issue 166: a user
     /// may commit replies with <c>git add -f</c>, and deleting those is data loss the consult guard then blames on the peer).
     /// Tracked files are never deleted and do not count toward <paramref name="keep"/>. Best-effort: never throws. Returns
-    /// null, or the reason why it deleted nothing although there were surplus files.</summary>
+    /// null, or the reason why surplus files are still there.</summary>
     public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null)
     {
         try
@@ -83,39 +83,47 @@ public static class ReplyCapture
             var files = new DirectoryInfo(dir).GetFiles("*.md");
             if (files.Length <= keep) return null;   // nothing can be surplus, so git is not asked
             var (tracked, refusal) = TrackedNames(dir, run ?? BoundedProcess.Run);
-            if (tracked is null) return refusal;
+            if (tracked is null) return NotPruned(dir, refusal!);
             var surplus = files
                 .Where(f => !tracked.Contains(f.Name.Normalize()))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .ThenByDescending(f => f.Name, StringComparer.Ordinal)
                 .Skip(keep);
+            var failed = 0;
+            Exception? last = null;
             foreach (var f in surplus)
             {
-                try { f.Delete(); } catch { /* best-effort */ }
+                try { f.Delete(); } catch (Exception ex) { failed++; last = ex; /* best-effort */ }
             }
-            return null;
+            return last is null ? null : NotPruned(dir, $"{failed} surplus files could not be deleted: {OneLine(last)}");
         }
         catch (Exception ex)
         {
-            return OneLine(ex);   // best-effort: pruning never fails the ask
+            return NotPruned(dir, OneLine(ex));   // best-effort: pruning never fails the ask
         }
     }
 
-    /// <summary>The names git tracks directly in <paramref name="dir"/>, or null with the reason when that cannot be known.
-    /// When git gives no usable answer, the set is empty ONLY if no parent folder holds a <c>.git</c>: exit code 128 means both
+    /// <summary>Names the folder: two are pruned, and the reader has to know which one keeps growing.</summary>
+    private static string NotPruned(string dir, string why) => Clip($"not pruned: {dir}: {why}", 600);
+
+    /// <summary>The names git tracks in <paramref name="dir"/>, or null with the reason when that cannot be known. Whether the
+    /// folder is inside a repository is decided by looking for a <c>.git</c>, never by git's answer: exit code 128 means both
     /// "no repository" and "repository refused" (dubious ownership), and git says "not a git repository" for a broken
-    /// <c>.git</c> file too, so neither its exit code nor its message can make that distinction.</summary>
+    /// <c>.git</c> file too. Outside a repository git is not started. A repository that has no <c>.git</c> above the folder
+    /// (a bare one used with --work-tree) is not recognised.</summary>
     private static (HashSet<string>? Names, string? Refusal) TrackedNames(
         string dir, Func<ProcessStartInfo, TimeSpan, CommandResult> run)
     {
+        if (!HasGitAncestor(new DirectoryInfo(System.IO.Path.GetFullPath(dir)), 0)) return ([], null);
         string failure;
         try
         {
             var r = run(GitListCommand(dir), GitTimeout);
             if (r is { ExitCode: 0, TimedOut: false, StdOutComplete: true })
-                // Case-insensitive and normalized: a wrong match only keeps a file, a missed one deletes a committed file.
-                return (r.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(n => n.Normalize())
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase), null);
+                // Last path segment, case-insensitive, normalized: a wrong match only keeps a file, a missed one deletes a
+                // committed file. A core.worktree setting can make git print a path instead of a bare name.
+                return (r.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(n => n[(n.LastIndexOf('/') + 1)..].Normalize()).ToHashSet(StringComparer.OrdinalIgnoreCase), null);
             failure = r.TimedOut ? "git timed out"
                 : !r.StdOutComplete ? "git's output was cut short"
                 : $"git exited {r.ExitCode}: {r.StdErr.Trim().ReplaceLineEndings(" ")}";
@@ -124,7 +132,7 @@ public static class ReplyCapture
         {
             failure = OneLine(ex);   // git is not installed or cannot be started
         }
-        return HasGitAncestor(dir) ? (null, Clip("not pruned, tracked files unknown: " + failure)) : ([], null);
+        return (null, "tracked files unknown: " + failure);
     }
 
     /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed: with GIT_DIR set git
@@ -139,12 +147,16 @@ public static class ReplyCapture
         return psi;
     }
 
-    private static bool HasGitAncestor(string dir)
+    /// <summary>Whether the folder or any parent holds a <c>.git</c>, also behind each symlink on the way: git follows them.</summary>
+    private static bool HasGitAncestor(DirectoryInfo dir, int links)
     {
-        for (var d = new DirectoryInfo(System.IO.Path.GetFullPath(dir)); d is not null; d = d.Parent)
+        if (links > 40) return true;   // a link cycle: assume a repository, so nothing is deleted
+        for (var d = dir; d is not null; d = d.Parent)
         {
             var git = System.IO.Path.Combine(d.FullName, ".git");
             if (Directory.Exists(git) || File.Exists(git)) return true;   // a FILE in a worktree or submodule
+            if (d.LinkTarget is not null && d.ResolveLinkTarget(returnFinalTarget: false) is DirectoryInfo target
+                && HasGitAncestor(target, links + 1)) return true;
         }
         return false;
     }

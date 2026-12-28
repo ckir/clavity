@@ -27,11 +27,14 @@ public static class IdleLimit
 /// absolute-max backstop.</summary>
 public sealed record ModalGuardReport(string Operation, TimeSpan Elapsed, string Hint, string Limit);
 
-/// <summary>What a stall report needs beyond the total elapsed time (issue 166): the configured stall
-/// <paramref name="Window"/>, how long the last wait really lasted (<paramref name="LastWait"/> - shorter than the window when the
-/// SERVER ended it with its own inactivity timeout), and whether agy's last step is a tool step that already FINISHED - then no step is running, and
-/// agy may simply not have shown its next one yet.</summary>
-public readonly record struct StallContext(TimeSpan Window, TimeSpan LastWait, bool LastStepIsFinishedTool);
+/// <summary>What a stall report needs beyond the total elapsed time (issue 166).</summary>
+/// <param name="Window">The configured stall window.</param>
+/// <param name="LastWait">How long the last wait really lasted.</param>
+/// <param name="ServerEndedWait">The server ended that wait with its own inactivity timeout, before the window was over: a longer
+/// window would not have helped.</param>
+/// <param name="LastStepIsFinishedTool">agy's last step already finished and is not a reply, so agy may simply not have shown its
+/// next one yet. Null when agy's steps could not be read after the wait: then nothing is known about progress.</param>
+public readonly record struct StallContext(TimeSpan Window, TimeSpan LastWait, bool ServerEndedWait, bool? LastStepIsFinishedTool);
 
 /// <summary>Invoked when a bounded LS wait times out (a possible terminal-modal hang, or the absolute-max
 /// backstop). A seam: the real inspection is deferred to Claude's runtime, so the shipped impl only produces a
@@ -63,24 +66,35 @@ public sealed class SurfacingModalGuard : IModalGuard
 
     private static string StallHint(string operation, TimeSpan elapsed, StallContext? stall)
     {
-        // The window and the total are labelled separately: a bare total here read as the limit (issue 166).
+        const string modal = "stuck on a terminal modal (auth-refresh / quota / consent)";
+        const string background = "holding a background task that never exited";
+        // Every figure is labelled, and all use one format: a bare total here read as the limit (issue 166).
         var when = stall is { } c
-            ? $"for the last {Seconds(c.LastWait, "0.#")} s (stall window {Seconds(c.Window, "0.###")} s; {Seconds(elapsed, "0")} s since the ask was sent)"
-            : $"within the stall window ({Seconds(elapsed, "0")} s since the ask was sent)";
-        var causes = stall is { LastStepIsFinishedTool: true }
-            ? "agy's last step is a tool step that already finished, so no step is running: agy may be between two steps and " +
-              "still working (its next step not visible yet), OR stuck on a terminal modal (auth-refresh / quota / consent), " +
-              "OR holding a background task that never exited"
-            : "agy may be stuck on a terminal modal (auth-refresh / quota / consent), OR running a single long step (a big " +
-              "compile / test / subagent that emits no intermediate step), OR holding a background task that never exited (a " +
-              "finished turn would have been delivered, so here agy's last step is not a completed reply)";
-        return $"no agy step progress on '{operation}' {when}. {causes} - the step-count signal cannot distinguish them. " +
-               "Check agy_status, and for a discipline ask read the peerFile this reply names: agy may still finish. Inspect agy " +
-               "(agy_look for its last step; e.g. flaui-mcp for the tab - but confirm the tab is THIS workspace's agy); if your " +
-               "workload regularly pauses this long, raise CLAVITY_AGY_IDLE_STALL_SECONDS. Do NOT silently retry.";
+            ? $"for the last {Seconds(c.LastWait)} s (stall window {Seconds(c.Window)} s; {Seconds(elapsed)} s since the ask was sent)"
+            : $"within the stall window ({Seconds(elapsed)} s since the ask was sent)";
+        var what = stall switch
+        {
+            { LastStepIsFinishedTool: null } =>
+                $"agy's steps could not be read after waiting on '{operation}' {when}, so it is NOT known whether agy progressed " +
+                $"or finished. The channel may have dropped, OR agy may be {modal}.",
+            { LastStepIsFinishedTool: true } =>
+                $"no new agy step on '{operation}' {when}. agy's last step already finished and is not a reply: agy may be between " +
+                $"two steps and still working (its next step not visible yet), OR running an earlier step in parallel, OR {modal}, " +
+                $"OR {background} - the step-count signal cannot distinguish them.",
+            _ =>
+                $"no agy step progress on '{operation}' {when}. agy may be {modal}, OR running a single long step (a big compile / " +
+                $"test / subagent that emits no intermediate step), OR {background} (a finished turn would have been delivered, so " +
+                "here agy's last step is not a completed reply) - the step-count signal cannot distinguish them.",
+        };
+        var knob = stall is { ServerEndedWait: true }
+            ? "agy's server ended this wait with its own inactivity timeout, so raising CLAVITY_AGY_IDLE_STALL_SECONDS would not help."
+            : "If your workload regularly pauses this long, raise CLAVITY_AGY_IDLE_STALL_SECONDS.";
+        return $"{what} Check agy_status, and read the peerFile if this reply names one: agy may still finish. Inspect agy (agy_look " +
+               "for its last step; e.g. flaui-mcp for the tab - but confirm the tab is THIS workspace's agy). " +
+               $"{knob} Do NOT silently retry.";
     }
 
     /// <summary>Invariant culture: the hint is read by an agent, and a comma decimal would look like a thousands separator.</summary>
-    private static string Seconds(TimeSpan t, string format) =>
-        t.TotalSeconds.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+    private static string Seconds(TimeSpan t) =>
+        t.TotalSeconds.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 }

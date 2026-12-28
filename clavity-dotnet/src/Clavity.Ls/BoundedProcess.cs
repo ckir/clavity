@@ -42,7 +42,7 @@ public static class BoundedProcess
         {
             // The child is done. Normally the readers finish at once; a descendant holding the pipes only costs the grace.
             Task.WaitAll(readers, ReaderGrace);
-            return new CommandResult(process.ExitCode, Partial(stdout), Partial(stderr), false, stdout.IsCompletedSuccessfully);
+            return Result(process.ExitCode, stdout, stderr, timedOut: false);
         }
 
         try
@@ -53,7 +53,15 @@ public static class BoundedProcess
         catch (InvalidOperationException) { /* it ended between the timeout and the kill */ }
         process.WaitForExit(TimeSpan.FromSeconds(5));
         Task.WaitAll(readers, ReaderGrace);
-        return new CommandResult(-1, Partial(stdout), Partial(stderr), true, stdout.IsCompletedSuccessfully);
+        return Result(-1, stdout, stderr, timedOut: true);
+    }
+
+    private static CommandResult Result(int exitCode, Task<string> stdout, Task<string> stderr, bool timedOut)
+    {
+        // ONE read decides both the text and the flag: a reader may finish between two reads, and an empty text marked complete
+        // would tell a caller that the child printed nothing.
+        var complete = stdout.IsCompletedSuccessfully;
+        return new CommandResult(exitCode, complete ? stdout.Result : "", Partial(stderr), timedOut, complete);
     }
 
     private static string Partial(Task<string> t) => t.IsCompletedSuccessfully ? t.Result : "";

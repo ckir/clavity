@@ -50,7 +50,10 @@ public sealed record AskReply(
     // Backlog item ask-silently-follows-conversation-switch: the trajectory CascadeId of the last DELIVERED reply, set only when
     // THIS ask went to a different conversation than that reply did (the server follows the most recently active one). Null on the
     // first ask of a process, on an unchanged conversation and on every non-switch, so an ordinary reply carries no extra key.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PreviousCascadeId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PreviousCascadeId = null,
+    // Issue 166: why a reply folder still holds surplus files (git could not say which are tracked, or a delete failed). It grows
+    // on every ask until that is fixed, so the reply says it; null on every ordinary reply.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotPruned = null);
 
 /// <summary>One summarized step of the reply delta. Summary = bounded prose for assistant/user steps, else null.</summary>
 public sealed record ActivityItem(int Kind, string Label, string? Summary);
