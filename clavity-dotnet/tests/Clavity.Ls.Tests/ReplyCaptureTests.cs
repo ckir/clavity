@@ -230,6 +230,25 @@ public class ReplyCaptureTests : IDisposable
     }
 
     [Fact]
+    public void A_shield_that_is_a_link_does_not_count_because_git_does_not_follow_it()
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        Directory.CreateDirectory(Path.Combine(_dir, ".clavity"));
+        File.WriteAllText(Path.Combine(_dir, "template"), "*\n");
+        File.CreateSymbolicLink(Path.Combine(_dir, ".clavity", ".gitignore"), Path.Combine(_dir, "template"));
+
+        var (path, _, status) = PeerReplyFile.Prepare(_dir, "c", 1);
+
+        Assert.Null(path);
+        Assert.Contains("is a symbolic link", status);
+    }
+
+    [Fact]
+    public void A_link_check_that_fails_is_reported_and_nothing_is_pruned() =>
+        // A path without a folder makes the check throw; falling through to the pruning would return null here.
+        Assert.StartsWith("not fully pruned", PeerReplyFile.PruneFolder("c-1.md"));
+
+    [Fact]
     public void A_workspace_that_is_itself_a_link_is_pruned_as_usual()
     {
         if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack

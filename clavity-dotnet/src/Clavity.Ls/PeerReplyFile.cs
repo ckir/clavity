@@ -49,6 +49,8 @@ public static class PeerReplyFile
             if (LinkIn(dir) is { } link)
                 return (null, null, $"not requested: {link} is a symbolic link, so a reply file could land outside the shielded folder");
             var shield = System.IO.Path.Combine(root, ".clavity", ".gitignore");
+            if (new FileInfo(shield).LinkTarget is not null)
+                return (null, null, $"not requested: {shield} is a symbolic link, which git ignores, so a reply file there could be committed");
             if (!File.Exists(shield) || !File.ReadLines(shield).Any(l => l.Trim() == "*"))
                 return (null, null, $"not requested: {shield} does not hold a '*' line, so a reply file there could be committed");
             Directory.CreateDirectory(dir);
