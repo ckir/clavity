@@ -24,7 +24,9 @@ BeforeAll {
         $dir  = New-TestTempPath 'relorc'
         $bare = "$dir.git"
         New-Item -ItemType Directory -Path $dir | Out-Null
-        git init -q --bare $bare | Out-Null
+        # Pinned to a branch other than `main`: git refuses to delete a remote's current branch, so with
+        # init.defaultBranch=main in the user's config the `--delete main` in row 7 silently did nothing.
+        git init -q --bare -b master $bare | Out-Null
         Push-Location $dir
         git init -q -b main . | Out-Null
         git config user.email t@t; git config user.name t; git config commit.gpgsign false
