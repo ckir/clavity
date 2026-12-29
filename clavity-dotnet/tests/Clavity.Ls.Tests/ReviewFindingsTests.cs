@@ -369,7 +369,7 @@ public sealed class ReviewFindingsTests
     }
 
     [Fact]
-    public void TakeProfileLock_polls_until_the_holder_releases_it()
+    public async Task TakeProfileLock_polls_until_the_holder_releases_it()
     {
         var name = NewProfileLockName();
         try
@@ -379,7 +379,7 @@ public sealed class ReviewFindingsTests
             var release = Task.Run(() => { Thread.Sleep(400); holder!.Dispose(); });
             // A 10 s wait against a 400 ms holder: this passes only if the loop keeps polling instead of giving up at once.
             using var got = new RealStartEffects().TakeProfileLock(name, TimeSpan.FromSeconds(10));
-            release.Wait();
+            await release;
             Assert.NotNull(got);
         }
         finally
