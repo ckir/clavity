@@ -371,14 +371,22 @@ public class ReplyCaptureTests : IDisposable
     [Fact]
     public void The_git_command_carries_no_inherited_GIT_variable()
     {
-        const string name = "GIT_CLAVITY_TEST_PROBE";   // a name git ignores, so tests running in parallel are not affected
+        const string name = "GIT_CLAVITY_TEST_PROBE";   // names git ignores, so tests running in parallel are not affected
+        const string config = "GIT_CONFIG_CLAVITY_TEST_PROBE";
         Environment.SetEnvironmentVariable(name, "1");
+        Environment.SetEnvironmentVariable(config, "1");   // GIT_CONFIG_* stays: a container may set safe.directory that way
         try
         {
+            Assert.Contains(config, ReplyCapture.GitListCommand(".").Environment.Keys);
             Assert.Equal(new[] { "GIT_DISCOVERY_ACROSS_FILESYSTEM" },   // the one we set ourselves
-                ReplyCapture.GitListCommand(".").Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)));
+                ReplyCapture.GitListCommand(".").Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)
+                    && !k.StartsWith("GIT_CONFIG", StringComparison.OrdinalIgnoreCase)));
         }
-        finally { Environment.SetEnvironmentVariable(name, null); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+            Environment.SetEnvironmentVariable(config, null);
+        }
     }
 
     private static bool HasLoneSurrogate(string s)

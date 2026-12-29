@@ -63,7 +63,8 @@ public class ModalGuardTests
         Assert.Contains("modal", report.Hint, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("running a single long step", report.Hint);
         Assert.Contains("peerFile", report.Hint);
-        Assert.Contains("pauses this long, raise CLAVITY_AGY_IDLE_STALL_SECONDS", report.Hint);
+        Assert.Contains("CLAVITY_AGY_GENERATION_CAP_SECONDS", report.Hint);   // the setting that bounds this wait
+        Assert.DoesNotContain("CLAVITY_AGY_IDLE_STALL_SECONDS", report.Hint);
         Assert.Contains("Do NOT silently retry", report.Hint);
     }
 

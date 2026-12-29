@@ -87,6 +87,9 @@ public sealed class SurfacingModalGuard : IModalGuard
                 "here agy's last step is not a completed reply) - the step-count signal cannot distinguish them.",
         };
         var knob = stall is { LastStepIsFinishedTool: null } ? ""   // nothing was measured, so no setting can be advised
+            : stall is { LastStepIsFinishedTool: true }
+            ? "agy_ask waits up to CLAVITY_AGY_GENERATION_CAP_SECONDS for the step after a finished one (0 = no extra wait, and none " +
+              "after a quota stop); raise that if agy regularly needs longer. "
             : stall is { ServerEndedWait: true }
             ? "agy's server ended this wait with its own inactivity timeout, so raising CLAVITY_AGY_IDLE_STALL_SECONDS would not help. "
             : "If your workload regularly pauses this long, raise CLAVITY_AGY_IDLE_STALL_SECONDS. ";

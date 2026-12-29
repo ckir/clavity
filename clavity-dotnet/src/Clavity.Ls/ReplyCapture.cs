@@ -142,14 +142,16 @@ public static class ReplyCapture
         return (null, "tracked files unknown: " + failure);
     }
 
-    /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed: a GIT_DIR that names
+    /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed, except the
+    /// GIT_CONFIG ones, which may be what makes git trust the repository: a GIT_DIR that names
     /// another repository makes git list that one and still exit 0, so no name would match. fsmonitor is off because its daemon can
     /// hold stdout open.</summary>
     public static ProcessStartInfo GitListCommand(string dir)
     {
         var psi = new ProcessStartInfo("git") { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         foreach (var a in new[] { "-c", "core.fsmonitor=false", "-C", dir, "ls-files", "-z" }) psi.ArgumentList.Add(a);
-        foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
+        foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)
+                     && !k.StartsWith("GIT_CONFIG", StringComparison.OrdinalIgnoreCase)).ToList())
             psi.Environment.Remove(k);
         psi.Environment["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "1";   // else git misses a repository above a mount that HasGitAncestor finds
         psi.Environment["LC_ALL"] = "C";   // the "dubious ownership" text is looked for in English

@@ -59,6 +59,8 @@ You (Claude) drive a paired agy over its Language Server via three MCP tools exp
   `LastStepStatus` and `LastStepTextLength`. A reply the peer is visibly still writing (an assistant step with status 8)
   no longer counts as a stall: the wait keeps going, up to `CLAVITY_AGY_GENERATION_CAP_SECONDS` (default 600), and past
   that the report's `limit` is `generation_cap` - a very long reply, not a hang: check `agy_status`, then read `peerFile`.
+  The wait is extended by the same limit while agy's last step is a FINISHED tool step (it is working out the next one); if
+  that runs out, the `limit` is `stall`.
 - **`Answer == null` - NOT empty, NOT an error.** `Answer` is only set when agy's turn ends on assistant
   prose. When agy *tool-terminates* a turn (writes its verdict, then does a trailing tool step like a memory
   write and yields), the delta ends on a non-assistant step and `Answer` is null **by design** ("failure not

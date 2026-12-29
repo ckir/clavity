@@ -49,7 +49,9 @@ public sealed class AgyViewOptions
     public TimeSpan IdleAbsoluteMax { get; init; } = TimeSpan.FromSeconds(600);
 
     /// <summary>ROADMAP section 108: how long an assistant step that is visibly still being generated (kind 15, status 8) may
-    /// count as progress past the stall window, measured from the moment the wait first saw it generating. Env:
+    /// count as progress past the stall window, measured from the moment the wait first saw it generating. Issue 166: the same
+    /// limit covers a last step that is a FINISHED tool step - agy is working out its next step, which it does not show (the
+    /// finished reply came 228 s after the false stall report there). Env:
     /// CLAVITY_AGY_GENERATION_CAP_SECONDS. Default 600s is a PLACEHOLDER (one measured generation took 140 s; the original
     /// incident's reply file was written about 459 s after the send). <see cref="TimeSpan.Zero"/> disables the extension. It
     /// never overrides <see cref="IdleAbsoluteMax"/>.</summary>
@@ -228,6 +230,7 @@ public sealed class AgyView
     public static readonly TimeSpan DefaultIdleWaitTimeout = TimeSpan.FromSeconds(120);
     private const int IdleInactivityTimeoutSeconds = 30;
     private const int IdleStabilizationSeconds = 2;
+    private static readonly TimeSpan MinExtendedWait = TimeSpan.FromSeconds(5);
     private const int ProbeDeadlineMs = 300;
 
     /// <summary>Report agy busy/idle for the pre-fire check. Local fast-path: if THIS view has an ask in flight for
@@ -506,8 +509,8 @@ public sealed class AgyView
         var serverEnded = false;                      // the SERVER ended the last wait, before our window was over.
         var lastWait = TimeSpan.Zero;                 // how long the last wait lasted, WITHOUT the probe after it.
         var window = 0;                               // report counter: the ONLY monotonic value we can offer a progress sink.
-        // ROADMAP section 108: when the wait first saw the CURRENT last step generating, and at which step count. A new step
-        // (a different total) restarts the clock; a step that is no longer generating clears it.
+        // ROADMAP section 108, issue 166: when the wait first saw the CURRENT last step in a state that keeps the wait alive
+        // (generating, or a finished tool step), and at which step count. A new step (a different total) restarts the clock.
         (int Total, DateTimeOffset Since)? generating = null;
 
         while (true)
@@ -628,23 +631,27 @@ public sealed class AgyView
             // reported as a stall. Measured from the first window that saw it, and bounded by GenerationCap (and, via the loop
             // top and the clamp branch below, by IdleAbsoluteMax - this never overrides the budget).
             var isGenerating = IsGeneratingAssistantStep(probe, before);
-            if (!isGenerating) generating = null;
+            // Issue 166: the last step is a finished tool step and the conversation is not idle, so agy still owes the next one.
+            var isBetweenSteps = EndsOnFinishedToolStep(probe, before);
+            if (!isGenerating && !isBetweenSteps) generating = null;
             else if (generating is not { } g || g.Total != total) generating = (total, _time.GetUtcNow());
             var generationCap = _options.GenerationCap;
             // A quota stop in agy's log since the send VETOES the extension: an exhausted peer can leave a step marked
             // generating forever (the status after a stop is unmeasured), and waiting the whole cap would delay by minutes the
             // report of a failure the operator can act on (and for which each blind retry pushes the reset further out).
             // The ask then ends exactly as it did before section 108: a stall at the ordinary window.
-            var generationCapSpent = isGenerating && generationCap > TimeSpan.Zero
+            var generationCapSpent = generating is not null && generationCap > TimeSpan.Zero
                 && _time.GetUtcNow() - generating!.Value.Since >= generationCap;
-            var generationAlive = isGenerating && generationCap > TimeSpan.Zero && !generationCapSpent
+            var generationAlive = generating is not null && generationCap > TimeSpan.Zero && !generationCapSpent
                 && !(quotaLogMark is { } qm && QuotaStopLog.FindSince(_options.CliLogPath, qm) is not null);
 
             if (total > lastProgress)
                 lastProgress = total; // agy advanced -> reset the stall window and keep waiting.
             else if (generationAlive)
             {
-                // agy is visibly mid-reply: keep waiting a further window. The step count did not move, the step did.
+                // agy is visibly mid-reply, or between two steps: keep waiting a further window. The server may end a wait at once
+                // when it already sees no activity; without a pause that would turn this into a busy loop.
+                if (serverEnded && lastWait < MinExtendedWait) await Task.Delay(MinExtendedWait, _time, cancellationToken);
             }
             // agy produced nothing for a whole window AND its last step ended the turn: the reply is complete, and what
             // is keeping the conversation from going fully idle is not the turn - typically background shell tasks
@@ -675,7 +682,7 @@ public sealed class AgyView
                 // (CLAVITY_AGY_IDLE_STALL_SECONDS) when CLAVITY_AGY_IDLE_MAX_SECONDS is the binding cap.
                 throw BuildModalHang(probe, before, start, IdleLimit.AbsoluteMax, stallWindow, lastWait, serverEnded);
             // The cap itself is spent (NOT merely vetoed by a quota stop, which is an ordinary stall): its own label and knob.
-            else if (generationCapSpent)
+            else if (generationCapSpent && isGenerating)
                 throw BuildModalHang(probe, before, start, IdleLimit.GenerationCap, stallWindow, lastWait, serverEnded);
             else
                 throw BuildModalHang(probe, before, start, IdleLimit.Stall, stallWindow, lastWait, serverEnded);
@@ -695,7 +702,7 @@ public sealed class AgyView
 
     /// <summary>The trajectory has grown past our own injected user step (index <paramref name="before"/>) and its LAST step is a
     /// tool step that is DONE, yet the turn is not over (issue 166: agy went on and finished its reply).
-    /// Only the wording of a stall report depends on it; it does not extend the wait.</summary>
+    /// It keeps the wait alive up to <see cref="AgyViewOptions.GenerationCap"/>.</summary>
     public static bool EndsOnFinishedToolStep(CascadeTrajectory trajectory, int before)
     {
         if (trajectory.Steps.Count <= before + 1) return false;

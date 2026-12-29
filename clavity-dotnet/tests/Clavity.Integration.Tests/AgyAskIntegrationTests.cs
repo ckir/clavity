@@ -1389,6 +1389,7 @@ public class AgyAskIntegrationTests
                 CliLogPath = cliLog,
                 IdleStallWindow = TimeSpan.FromMilliseconds(150),
                 IdleAbsoluteMax = TimeSpan.Zero,
+                GenerationCap = TimeSpan.Zero,   // no extra wait after a finished tool step (issue 166)
             });
             var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => view.AskAsync("review it"));
             Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
@@ -1416,6 +1417,7 @@ public class AgyAskIntegrationTests
                 CliLogPath = cliLog,
                 IdleStallWindow = TimeSpan.FromMilliseconds(150),
                 IdleAbsoluteMax = TimeSpan.Zero,
+                GenerationCap = TimeSpan.Zero,   // a stall at the first quiet window, whatever the last step is
                 Events = events ?? new LsEventLog(),
             });
             return await Assert.ThrowsAsync<AgyModalHangException>(
@@ -2007,6 +2009,69 @@ public class AgyAskIntegrationTests
             var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => view.AskAsync("new ask"));
             Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
             Assert.Equal(1, fake.WaitCalls);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // ---- Issue 166: a finished tool step is not the end of a turn; agy is working out its next step ----
+
+    [Fact]
+    public async Task A_pause_after_a_finished_tool_step_is_waited_out_and_the_reply_is_delivered()
+    {
+        // The reported case: windows of 2 min, last step kind 21 status 3, the reply 228 s after the old stall report.
+        var plan = GeneratingThen(Generating("", kind: 21, status: DoneStatus), finishes: false)
+            .Append(new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false))
+            .Append(new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: true)).ToArray();
+        var (fake, reply, hang) = await AskGeneratingAsync(plan, TimeSpan.FromMinutes(10), TimeSpan.Zero, stall: TimeSpan.FromMinutes(2));
+        Assert.Null(hang);
+        Assert.EndsWith("the reply", reply!.Answer);
+        Assert.Equal(4, fake.WaitCalls);
+    }
+
+    [Theory]
+    [InlineData(4, false, 5)]   // the step is seen at 1 min; 4 min later the limit is spent
+    [InlineData(0, false, 2)]   // extension off: a stall at the first quiet window, as before
+    [InlineData(300, true, 2)]  // a quota stop: waiting longer cannot help
+    public async Task A_pause_after_a_finished_tool_step_is_still_reported_as_a_stall_in_the_end(int capMinutes, bool quotaStop, int waits)
+    {
+        var (fake, reply, hang) = await AskGeneratingAsync(
+            GeneratingThen(Generating("", kind: 21, status: DoneStatus), finishes: false), TimeSpan.FromMinutes(capMinutes), TimeSpan.Zero,
+            stall: TimeSpan.FromMinutes(1), quotaLineDuringAsk: quotaStop);
+        Assert.Null(reply);
+        Assert.Equal(IdleLimit.Stall, hang!.Report.Limit);
+        Assert.Contains("CLAVITY_AGY_GENERATION_CAP_SECONDS", hang.Report.Hint);
+        Assert.DoesNotContain("raise CLAVITY_AGY_IDLE_STALL_SECONDS", hang.Report.Hint);
+        Assert.Equal(waits, fake.WaitCalls);
+    }
+
+    [Fact]
+    public async Task A_server_that_ends_every_wait_at_once_does_not_cause_a_busy_loop()
+    {
+        var plan = new[]
+        {
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, AppendAfter: Generating("", kind: 21, status: DoneStatus)),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: true),
+        };
+        var fake = new FakeAskLs("conv-1", "the reply", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog, TimeProvider = time, IdleStallWindow = TimeSpan.FromMinutes(1), IdleAbsoluteMax = TimeSpan.Zero,
+            });
+            var ask = view.AskAsync("quick server");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1);
+            time.Advance(TimeSpan.FromMinutes(1));
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 2);
+            await Task.Delay(300);                 // real time: enough for a busy loop to reach window 3
+            Assert.Equal(2, fake.WaitCalls);
+            var deadline = DateTime.UtcNow + VirtualClock.RealBound;
+            while (!ask.IsCompleted && DateTime.UtcNow < deadline) { time.Advance(TimeSpan.FromSeconds(1)); await Task.Delay(5); }
+            Assert.EndsWith("the reply", (await ask).Answer);
         }
         finally { Directory.Delete(dir, true); }
     }
