@@ -2045,6 +2045,19 @@ public class AgyAskIntegrationTests
     }
 
     [Fact]
+    public async Task A_budget_that_runs_out_during_the_pause_does_not_claim_that_agy_is_not_stuck()
+    {
+        var (_, reply, hang) = await AskGeneratingAsync(
+            GeneratingThen(Generating("", kind: 21, status: DoneStatus), finishes: false), TimeSpan.FromHours(10), TimeSpan.FromMinutes(5),
+            stall: TimeSpan.FromMinutes(1));
+        Assert.Null(reply);
+        Assert.Equal(IdleLimit.AbsoluteMax, hang!.Report.Limit);
+        Assert.DoesNotContain("NOT a hang", hang.Report.Hint);
+        Assert.Contains("CLAVITY_AGY_IDLE_MAX_SECONDS", hang.Report.Hint);
+        Assert.Contains("Do NOT silently retry", hang.Report.Hint);
+    }
+
+    [Fact]
     public async Task A_server_that_ends_every_wait_at_once_does_not_cause_a_busy_loop()
     {
         var plan = new[]

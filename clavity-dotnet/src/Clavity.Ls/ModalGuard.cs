@@ -56,6 +56,11 @@ public sealed class SurfacingModalGuard : IModalGuard
               "that state (a blocked consent or auth prompt, a dropped stream) looks exactly the same, so do not assume either: " +
               "check agy_status and agy_look and the agy tab, and for a discipline ask read the peerFile this reply names. Raise " +
               "CLAVITY_AGY_GENERATION_CAP_SECONDS for legitimately long replies (0 disables the extension)."
+            : limit == IdleLimit.AbsoluteMax && stall is { LastStepIsFinishedTool: true }
+            ? $"the absolute wait budget ran out on '{operation}' ({elapsed} total) while agy's last step was a finished one that is " +
+              "not a reply. agy may still be working out its next step, or be stuck (a consent, auth or quota prompt): check " +
+              "agy_status, agy_look and the agy tab, and read the peerFile if this reply names one. Raise " +
+              "CLAVITY_AGY_IDLE_MAX_SECONDS (0 disables the cap) for long reviews. Do NOT silently retry."
             : limit == IdleLimit.AbsoluteMax
             ? $"agy was still making progress on '{operation}' but exceeded the absolute wait budget ({elapsed} total). " +
               "This is NOT a hang — raise CLAVITY_AGY_IDLE_MAX_SECONDS (or set it to 0 to disable " +
