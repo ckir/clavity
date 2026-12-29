@@ -1,4 +1,21 @@
 # dotnet changelog
+## 0.22.0 - 2026-12-29
+
+### Features
+- feat(dotnet): log how each wait for agy ended and what pruning deleted
+
+### Fixes
+- fix(dotnet): do not call a spent budget "NOT a hang" while agy pauses after a finished tool step
+- fix(dotnet): keep waiting while agy pauses after a finished tool step
+- fix(dotnet): do not count a linked .gitignore as the .clavity shield
+- fix(dotnet): check for links first and never throw while pruning
+- fix(dotnet): use one link rule for writing and pruning peer reply files
+- fix(dotnet): never prune through a link inside the workspace
+- fix(dotnet): look for the repository where the reply folder really is
+- fix(dotnet): fold the peer review of the reply-pruning and stall-hint fixes
+- fix(dotnet): report the real length of the last wait; log every skipped prune
+- fix(dotnet): never prune git-tracked reply files; say what a stall means
+
 ## 0.21.1 - 2026-12-02
 
 ### Fixes
