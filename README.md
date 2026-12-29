@@ -1,13 +1,13 @@
 # Test count
 
-**4,510 tests passed** for commit [`a3faaed7ffeb431ceadb08e166fc212cbd5a8be2`](https://github.com/ckir/clavity/commit/a3faaed7ffeb431ceadb08e166fc212cbd5a8be2) (2026-12-28).
+**4,559 tests passed** for commit [`cc3c5120b141f856b4a476906b16a98a5ca371f5`](https://github.com/ckir/clavity/commit/cc3c5120b141f856b4a476906b16a98a5ca371f5) (2026-12-29).
 
-Counted by [workflow run 52394106267](https://github.com/ckir/clavity/actions/runs/52394106267). Workflow status: [![test-count](https://github.com/ckir/clavity/actions/workflows/test-count.yml/badge.svg?branch=main)](https://github.com/ckir/clavity/actions/workflows/test-count.yml)
+Counted by [workflow run 52443994124](https://github.com/ckir/clavity/actions/runs/52443994124). Workflow status: [![test-count](https://github.com/ckir/clavity/actions/workflows/test-count.yml/badge.svg?branch=main)](https://github.com/ckir/clavity/actions/workflows/test-count.yml)
 
 | Label | Passed | Skipped | Lane | Conditions | Command |
 |---|---:|---:|---|---|---|
-| .NET Clavity.Ls.Tests | 961 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Ls.Tests` |
-| .NET Clavity.Integration.Tests | 254 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Integration.Tests` |
+| .NET Clavity.Ls.Tests | 988 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Ls.Tests` |
+| .NET Clavity.Integration.Tests | 276 | 0 | windows-latest | - | `cd clavity-dotnet; dotnet test tests/Clavity.Integration.Tests` |
 | Rust (cargo) | 123 | 0 | ubuntu-latest | - | `cd clavity-classic; cargo test --all --features test-fakes` |
 | Python bridge (pytest) | 38 | 0 | ubuntu-latest | - | `cd clavity-classic; uv run --project agy-mcp-bridge --frozen pytest agy-mcp-bridge/test_agy_bus.py agy-mcp-bridge/test_agy_tmux.py agy-mcp-bridge/tests/test_mcp_wiring.py agy-mcp-bridge/tests/test_secret_scrub.py` |
 | Pester scripts/tests | 2,971 | 75 | windows-latest | elevated Windows account (NotAsRoot rows skip); ripgrep, lefthook, yq, ast-grep, jq, Pester 6 installed | `pwsh -NoProfile -File scripts/run-pester-parallel.ps1 -Directory scripts/tests -SkipInventory scripts/tests/_skip-inventory.md -MinTests 100 -RequireSuite test-suite-registration` |
