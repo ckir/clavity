@@ -45,10 +45,14 @@ public static class PeerReplyFile
         try
         {
             if (!ReplyCapture.IsSafeName(cascadeId)) return (null, null, "not requested: the cascade id is not safe in a file name");
+            var dir = System.IO.Path.Combine(root, ".clavity", "scratch", "agy-replies");
+            if (LinkIn(dir) is { } link)
+                return (null, null, $"not requested: {link} is a symbolic link, so a reply file could land outside the shielded folder");
             var shield = System.IO.Path.Combine(root, ".clavity", ".gitignore");
+            if (new FileInfo(shield).LinkTarget is not null)
+                return (null, null, $"not requested: {shield} is a symbolic link, which git ignores, so a reply file there could be committed");
             if (!File.Exists(shield) || !File.ReadLines(shield).Any(l => l.Trim() == "*"))
                 return (null, null, $"not requested: {shield} does not hold a '*' line, so a reply file there could be committed");
-            var dir = System.IO.Path.Combine(root, ".clavity", "scratch", "agy-replies");
             Directory.CreateDirectory(dir);
             return (System.IO.Path.Combine(dir, $"{cascadeId}-{firstStepIndex}.md"), Guid.NewGuid().ToString("N"), null);
         }
@@ -56,6 +60,33 @@ public static class PeerReplyFile
         {
             return (null, null, "not requested: " + ReplyCapture.OneLine(ex));
         }
+    }
+
+    /// <summary>Prune the folder of a path <see cref="Prepare"/> returned. The link check runs again: the peer works in the
+    /// workspace between the two, and a link swapped in meanwhile may lead to files that are nobody's replies.</summary>
+    public static string? PruneFolder(string path, Action<string, int>? deleted = null)
+    {
+        var dir = System.IO.Path.GetDirectoryName(path)!;
+        try
+        {
+            if (LinkIn(dir) is { } link)
+                return ReplyCapture.NotPruned(dir, $"{link} is a symbolic link, so the files there may not be replies");
+        }
+        catch (Exception ex)
+        {
+            return ReplyCapture.NotPruned(dir, ReplyCapture.OneLine(ex));   // not known to be safe, so nothing is deleted
+        }
+        return ReplyCapture.Prune(dir, ReplyCapture.Keep, deleted: deleted);
+    }
+
+    /// <summary>The first of agy-replies, scratch and .clavity that is a symbolic link (or a junction), or null. A repository can
+    /// ship such a link; it would lead the peer's write and our pruning out of the folder the shield covers.</summary>
+    private static string? LinkIn(string repliesDir)
+    {
+        var d = new DirectoryInfo(repliesDir);
+        for (var i = 0; i < 3 && d is not null; i++, d = d.Parent)
+            if (d.LinkTarget is not null) return d.FullName;
+        return null;
     }
 
     /// <summary>The block appended to a discipline ask. A RECORDED EXCEPTION to the T4b "raw ask only" rule: it is

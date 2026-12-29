@@ -1389,6 +1389,7 @@ public class AgyAskIntegrationTests
                 CliLogPath = cliLog,
                 IdleStallWindow = TimeSpan.FromMilliseconds(150),
                 IdleAbsoluteMax = TimeSpan.Zero,
+                GenerationCap = TimeSpan.Zero,   // no extra wait after a finished tool step (issue 166)
             });
             var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => view.AskAsync("review it"));
             Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
@@ -1399,7 +1400,8 @@ public class AgyAskIntegrationTests
     // ---- ROADMAP section 108 Phase 1: what the stall report says about the last step, and where the reply will be ----
 
     private static async Task<AgyModalHangException> StallAsync(
-        CascadeStep? last, string? expectTerminal = null, Action<FakeAskLs>? arrange = null, string? dirOverride = null)
+        CascadeStep? last, string? expectTerminal = null, Action<FakeAskLs>? arrange = null, string? dirOverride = null,
+        LsEventLog? events = null)
     {
         var plan = last is null
             ? new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false) }
@@ -1415,6 +1417,8 @@ public class AgyAskIntegrationTests
                 CliLogPath = cliLog,
                 IdleStallWindow = TimeSpan.FromMilliseconds(150),
                 IdleAbsoluteMax = TimeSpan.Zero,
+                GenerationCap = TimeSpan.Zero,   // a stall at the first quiet window, whatever the last step is
+                Events = events ?? new LsEventLog(),
             });
             return await Assert.ThrowsAsync<AgyModalHangException>(
                 () => view.AskAsync("review it", expectTerminal: expectTerminal));
@@ -1452,6 +1456,20 @@ public class AgyAskIntegrationTests
         Assert.Null(ex.Diagnostic.LastStepTextLength);
     }
 
+    // Issue 166: the hint names the between-steps case only when the last step is a tool step that already finished.
+    [Theory]
+    [InlineData(21, DoneStatus, true)]
+    [InlineData(21, 8, false)]            // a tool step in any other state may still be running
+    [InlineData(15, 2, false)]            // an assistant step is never a tool step
+    [InlineData(14, DoneStatus, false)]   // nor is a user step
+    public async Task A_stall_hint_names_the_between_steps_case_only_after_a_finished_tool_step(int kind, int status, bool named)
+    {
+        var ex = await StallAsync(new CascadeStep { Kind = kind, Status = status });
+        Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
+        Assert.Equal(named, ex.Report.Hint.Contains("between two steps"));
+        Assert.Contains("(stall window 0.15 s; ", ex.Report.Hint);   // the configured window reached the hint
+    }
+
     [Fact]
     public async Task A_stalled_discipline_ask_names_the_peer_reply_file()
     {
@@ -1462,6 +1480,285 @@ public class AgyAskIntegrationTests
             var ex = await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
                 f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri });
             Assert.Equal(Path.Combine(ws, ".clavity", "scratch", "agy-replies", "conv-1-0.md"), ex.PeerFile);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_stall_hint_reports_the_last_wait_not_the_whole_ask()
+    {
+        // Issue 166's own shape: progress first, then one silent window. 600 s silent of 1200 s in total.
+        var plan = new[]
+        {
+            new FakeAskLs.WaitStep(AppendSteps: 1, GoesIdle: false),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false),
+        };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog,
+                TimeProvider = time,
+                IdleStallWindow = TimeSpan.FromMinutes(10),
+                IdleAbsoluteMax = TimeSpan.Zero,
+            });
+            var ask = view.AskAsync("progress then silence");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1); time.Advance(TimeSpan.FromMinutes(10));
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 2); time.Advance(TimeSpan.FromMinutes(10));
+            var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+            Assert.Contains("for the last 600 s (stall window 600 s; 1200 s since the ask was sent)", ex.Report.Hint);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_stall_after_the_servers_own_timeout_reports_that_short_wait_and_not_our_window()
+    {
+        // The clock never moves during window 2, so the last wait is 0 s while the window is 600 s.
+        var plan = new[]
+        {
+            new FakeAskLs.WaitStep(AppendSteps: 1, GoesIdle: false),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true),
+        };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog,
+                TimeProvider = time,
+                IdleStallWindow = TimeSpan.FromMinutes(10),
+                IdleAbsoluteMax = TimeSpan.Zero,
+            });
+            var ask = view.AskAsync("server quits early");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1); time.Advance(TimeSpan.FromMinutes(10));
+            var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+            Assert.Contains("for the last 0 s (stall window 600 s; 600 s since the ask was sent)", ex.Report.Hint);
+            Assert.Contains("CLAVITY_AGY_IDLE_STALL_SECONDS would not help", ex.Report.Hint);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_link_swapped_in_during_the_ask_does_not_lead_the_pruning_to_other_files()
+    {
+        if (OperatingSystem.IsWindows()) return;   // creating a symlink there needs a privilege the CI user may lack
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var plan = new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false) };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            fake.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri };
+            var notes = Directory.CreateDirectory(Path.Combine(dir, "notes")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep + 3; i++) File.WriteAllText(Path.Combine(notes, $"note-{i}.md"), "x");
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog, TimeProvider = time, IdleStallWindow = TimeSpan.FromMinutes(1), IdleAbsoluteMax = TimeSpan.Zero,
+            });
+
+            var ask = view.AskAsync("review it", expectTerminal: "VERDICT:");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1);
+            var replies = Path.Combine(ws, ".clavity", "scratch", "agy-replies");
+            Directory.Delete(replies);   // created by the ask, still empty
+            Directory.CreateSymbolicLink(replies, notes);
+            time.Advance(TimeSpan.FromMinutes(1));
+            await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+
+            Assert.Equal(ReplyCapture.Keep + 3, Directory.GetFiles(notes).Length);
+            Assert.Single(view.Events.Snapshot(), l => l.Contains("is a symbolic link"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task The_reported_wait_leaves_out_the_time_the_probe_after_it_took()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var plan = new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true) };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(),
+            waitPlan: plan, probeDelay: TimeSpan.FromSeconds(20), time: time);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, TimeProvider = time, IdleAbsoluteMax = TimeSpan.Zero });
+            var ask = view.AskAsync("slow probe");
+            var deadline = DateTime.UtcNow + VirtualClock.RealBound;
+            while (fake.ProbeDelaysArmed == 0 && !ask.IsCompleted && DateTime.UtcNow < deadline) await Task.Delay(5);
+            time.Advance(TimeSpan.FromSeconds(20));
+            var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => ask.WaitAsync(VirtualClock.RealBound));
+            Assert.Equal(0, ex.Wait!.Ms);
+            Assert.Equal(TimeSpan.FromSeconds(20), ex.Report.Elapsed);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]    // agy's steps could not be read: the wait is still logged, without step fields
+    public async Task A_stall_logs_what_ended_the_wait_and_where_agy_was(bool probeFails)
+    {
+        var plan = new[] { new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true) };
+        var fake = new FakeAskLs("conv-1", "unused", TimeSpan.Zero, Array.Empty<CascadeStep>(),
+            waitPlan: plan, throwOnProbeTrajectory: probeFails);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var log = new LsEventLog();
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, Events = log, IdleAbsoluteMax = TimeSpan.Zero });
+            await McpTools.AgyAsk(view, "stalls", new CollectingProgress<ProgressNotificationValue>());
+
+            var end = System.Text.Json.JsonDocument.Parse(log.Snapshot()[^1]).RootElement;
+            Assert.Equal("possible_modal_stall", end.GetProperty("outcome").GetString());
+            var wait = end.GetProperty("wait");
+            Assert.Equal("server", wait.GetProperty("ended_by").GetString());
+            Assert.True(wait.GetProperty("ms").GetInt64() < 60_000);   // the last wait, not our 120 s window
+            Assert.Equal(!probeFails, wait.TryGetProperty("last_kind", out _));
+            Assert.Equal(!probeFails, wait.TryGetProperty("steps", out _));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Deleted_reply_files_are_logged_with_their_number_and_folder()
+    {
+        var fake = new FakeAskLs("conv-1", "VERDICT: ok", TimeSpan.Zero, Array.Empty<CascadeStep>());
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            fake.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri };
+            var peer = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            var capture = Directory.CreateDirectory(Path.Combine(dir, "captures")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep + 2; i++)
+                foreach (var d in new[] { peer, capture }) File.WriteAllText(Path.Combine(d, $"old-{i}.md"), "x");
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, ReplyCaptureDir = capture });
+
+            await view.AskAsync("review it", expectTerminal: "VERDICT:");
+
+            var details = view.Events.Snapshot().Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement)
+                .Where(e => e.GetProperty("phase").GetString() == "prune").Select(e => e.GetProperty("detail").GetString()).ToArray();
+            Assert.Equal(new[] { $"3 deleted: {capture}", $"2 deleted: {peer}" }, details);   // the capture folder also got this ask's file
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_delivered_discipline_reply_says_that_the_peer_folder_could_not_be_pruned()
+    {
+        var fake = new FakeAskLs("conv-1", "VERDICT: ok", TimeSpan.Zero, Array.Empty<CascadeStep>());
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            fake.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri };
+            var replies = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            for (var i = 0; i <= ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(replies, $"old-{i}.md"), "x");
+            File.WriteAllText(Path.Combine(ws, ".git"), "gitdir: " + Path.Combine(ws, "gone"));
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog });
+
+            var reply = await view.AskAsync("review it", expectTerminal: "VERDICT:");
+
+            Assert.StartsWith($"not fully pruned: {replies}: ", reply.NotPruned);
+            Assert.Single(view.Events.Snapshot(), l => l.Contains("\"prune_skip\""));   // pruned once, not again in the finally
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task A_delivered_reply_says_that_the_capture_folder_could_not_be_pruned()
+    {
+        var fake = new FakeAskLs("conv-1", "done", TimeSpan.Zero, Array.Empty<CascadeStep>());
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var capture = Directory.CreateDirectory(Path.Combine(dir, "captures")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(capture, $"old-{i}.md"), "x");
+            var view = new AgyView(new AgyViewOptions { CliLogPath = cliLog, ReplyCaptureDir = capture });
+            Assert.Null((await view.AskAsync("one")).NotPruned);   // no repository: pruned as always, and nothing to say
+
+            File.WriteAllText(Path.Combine(capture, ".git"), "gitdir: " + Path.Combine(dir, "gone"));
+            for (var i = 0; i < ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(capture, $"more-{i}.md"), "x");
+            var reply = await view.AskAsync("two");
+
+            Assert.StartsWith($"not fully pruned: {capture}: ", reply.NotPruned);
+            Assert.Single(view.Events.Snapshot(), l => l.Contains("\"prune_skip\""));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData(true)]    // issue 166: the oldest replies are committed, so all of them survive the ask
+    [InlineData(false)]   // control: the same files, no repository - the ask prunes down to the newest Keep
+    public async Task A_discipline_ask_never_deletes_committed_reply_files(bool committed)
+    {
+        var dir = TempDir();
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            var replies = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            for (var i = 0; i < ReplyCapture.Keep + 5; i++)
+            {
+                var f = Path.Combine(replies, $"old-{i}.md");
+                File.WriteAllText(f, "x");
+                File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-1).AddMinutes(i));
+            }
+            if (committed)
+            {
+                foreach (var args in new[] { new[] { "init", "-q" }, new[] { "add", "-f", ".clavity/scratch/agy-replies" } })
+                {
+                    var psi = ReplyCapture.GitListCommand(ws);
+                    psi.ArgumentList.Clear();
+                    foreach (var a in new[] { "-C", ws }.Concat(args)) psi.ArgumentList.Add(a);
+                    Assert.Equal(0, BoundedProcess.Run(psi, TimeSpan.FromSeconds(30)).ExitCode);
+                }
+            }
+
+            await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
+                f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri });
+
+            Assert.Equal(committed ? ReplyCapture.Keep + 5 : ReplyCapture.Keep, Directory.GetFiles(replies, "*.md").Length);
+        }
+        finally
+        {
+            // git writes its object files read-only, and Windows refuses to delete those.
+            foreach (var f in new DirectoryInfo(dir).GetFiles("*", SearchOption.AllDirectories)) f.Attributes = FileAttributes.Normal;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task An_ask_that_could_not_prune_the_reply_folder_records_why()
+    {
+        var dir = TempDir();
+        try
+        {
+            var ws = ShieldedWorkspace(dir);
+            var replies = Directory.CreateDirectory(Path.Combine(ws, ".clavity", "scratch", "agy-replies")).FullName;
+            for (var i = 0; i <= ReplyCapture.Keep; i++) File.WriteAllText(Path.Combine(replies, $"old-{i}.md"), "x");
+            File.WriteAllText(Path.Combine(ws, ".git"), "gitdir: " + Path.Combine(ws, "gone"));   // a repository git cannot read
+            var events = new LsEventLog();
+
+            await StallAsync(TurnEndNotDone("still generating"), expectTerminal: "VERDICT:",
+                f => f.WorkspaceUris = new[] { new Uri(ws).AbsoluteUri }, events: events);
+
+            Assert.Equal(ReplyCapture.Keep + 1, Directory.GetFiles(replies, "*.md").Length);
+            var skip = Assert.Single(events.Snapshot(), l => l.Contains("\"prune_skip\""));
+            Assert.Contains("git exited 128", skip);
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -1716,6 +2013,82 @@ public class AgyAskIntegrationTests
         finally { Directory.Delete(dir, true); }
     }
 
+    // ---- Issue 166: a finished tool step is not the end of a turn; agy is working out its next step ----
+
+    [Fact]
+    public async Task A_pause_after_a_finished_tool_step_is_waited_out_and_the_reply_is_delivered()
+    {
+        // The reported case: windows of 2 min, last step kind 21 status 3, the reply 228 s after the old stall report.
+        var plan = GeneratingThen(Generating("", kind: 21, status: DoneStatus), finishes: false)
+            .Append(new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false))
+            .Append(new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: true)).ToArray();
+        var (fake, reply, hang) = await AskGeneratingAsync(plan, TimeSpan.FromMinutes(10), TimeSpan.Zero, stall: TimeSpan.FromMinutes(2));
+        Assert.Null(hang);
+        Assert.EndsWith("the reply", reply!.Answer);
+        Assert.Equal(4, fake.WaitCalls);
+    }
+
+    [Theory]
+    [InlineData(4, false, 5)]   // the step is seen at 1 min; 4 min later the limit is spent
+    [InlineData(0, false, 2)]   // extension off: a stall at the first quiet window, as before
+    [InlineData(300, true, 2)]  // a quota stop: waiting longer cannot help
+    public async Task A_pause_after_a_finished_tool_step_is_still_reported_as_a_stall_in_the_end(int capMinutes, bool quotaStop, int waits)
+    {
+        var (fake, reply, hang) = await AskGeneratingAsync(
+            GeneratingThen(Generating("", kind: 21, status: DoneStatus), finishes: false), TimeSpan.FromMinutes(capMinutes), TimeSpan.Zero,
+            stall: TimeSpan.FromMinutes(1), quotaLineDuringAsk: quotaStop);
+        Assert.Null(reply);
+        Assert.Equal(IdleLimit.Stall, hang!.Report.Limit);
+        Assert.Contains("CLAVITY_AGY_GENERATION_CAP_SECONDS", hang.Report.Hint);
+        Assert.DoesNotContain("raise CLAVITY_AGY_IDLE_STALL_SECONDS", hang.Report.Hint);
+        Assert.Equal(waits, fake.WaitCalls);
+    }
+
+    [Fact]
+    public async Task A_budget_that_runs_out_during_the_pause_does_not_claim_that_agy_is_not_stuck()
+    {
+        var (_, reply, hang) = await AskGeneratingAsync(
+            GeneratingThen(Generating("", kind: 21, status: DoneStatus), finishes: false), TimeSpan.FromHours(10), TimeSpan.FromMinutes(5),
+            stall: TimeSpan.FromMinutes(1));
+        Assert.Null(reply);
+        Assert.Equal(IdleLimit.AbsoluteMax, hang!.Report.Limit);
+        Assert.DoesNotContain("NOT a hang", hang.Report.Hint);
+        Assert.Contains("CLAVITY_AGY_IDLE_MAX_SECONDS", hang.Report.Hint);
+        Assert.Contains("Do NOT silently retry", hang.Report.Hint);
+    }
+
+    [Fact]
+    public async Task A_server_that_ends_every_wait_at_once_does_not_cause_a_busy_loop()
+    {
+        var plan = new[]
+        {
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, AppendAfter: Generating("", kind: 21, status: DoneStatus)),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: false, ServerTimesOut: true),
+            new FakeAskLs.WaitStep(AppendSteps: 0, GoesIdle: true),
+        };
+        var fake = new FakeAskLs("conv-1", "the reply", TimeSpan.Zero, Array.Empty<CascadeStep>(), waitPlan: plan);
+        await using var app = await StartFakeAsync(fake);
+        var dir = SetUpAgyDir(PortOf(app), out var cliLog);
+        try
+        {
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var view = new AgyView(new AgyViewOptions
+            {
+                CliLogPath = cliLog, TimeProvider = time, IdleStallWindow = TimeSpan.FromMinutes(1), IdleAbsoluteMax = TimeSpan.Zero,
+            });
+            var ask = view.AskAsync("quick server");
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 1);
+            time.Advance(TimeSpan.FromMinutes(1));
+            await VirtualClock.AwaitWindowAsync(fake, ask, window: 2);
+            await Task.Delay(300);                 // real time: enough for a busy loop to reach window 3
+            Assert.Equal(2, fake.WaitCalls);
+            var deadline = DateTime.UtcNow + VirtualClock.RealBound;
+            while (!ask.IsCompleted && DateTime.UtcNow < deadline) { time.Advance(TimeSpan.FromSeconds(1)); await Task.Delay(5); }
+            Assert.EndsWith("the reply", (await ask).Answer);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task The_generation_cap_never_overrides_the_absolute_max()
     {
@@ -1901,6 +2274,8 @@ public class AgyAskIntegrationTests
             var ex = await Assert.ThrowsAsync<AgyModalHangException>(() => view.AskAsync("probe dies"));
             Assert.Equal(IdleLimit.Stall, ex.Report.Limit);
             Assert.Null(ex.Diagnostic);             // fail-toward stall with a null diagnostic (no 2nd network hit)
+            Assert.Contains("NOT known whether agy progressed", ex.Report.Hint);   // nothing was read, so nothing is claimed
+            Assert.DoesNotContain("pauses this long", ex.Report.Hint);             // ...nor is a longer window advised
             Assert.Equal(2, fake.TrajectoryCalls);  // pre-send before-trajectory + the failing probe ONLY
         }
         finally { Directory.Delete(dir, true); }
@@ -3460,6 +3835,10 @@ public class AgyAskIntegrationTests
             Assert.All(progress, e => Assert.Equal("agy_ask", e.GetProperty("tool").GetString()));
             Assert.True(progress[0].GetProperty("dur_ms").GetInt64() >= 100);   // the stall window is 150 ms
             Assert.True(progress[1].GetProperty("dur_ms").GetInt64() >= progress[0].GetProperty("dur_ms").GetInt64());
+            var waits = progress.Select(e => e.GetProperty("wait")).ToArray();
+            Assert.All(waits, w => Assert.Equal("timer", w.GetProperty("ended_by").GetString()));
+            Assert.Equal(new[] { 1, 2 }, waits.Select(w => w.GetProperty("new_steps").GetInt32()));
+            Assert.Equal(5, waits[1].GetProperty("last_kind").GetInt32());
         }
         finally { Directory.Delete(dir, true); }
     }

@@ -37,4 +37,45 @@ public class ModalGuardTests
         Assert.DoesNotContain("modal", report.Hint, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("CLAVITY_AGY_IDLE_MAX_SECONDS", report.Hint);
     }
+
+    // Issue 166: the elapsed total stood where the reader expects the window, so a 120 s stall after 600 s of work read as a
+    // fixed 600 s limit.
+    [Fact]
+    public void Stall_report_states_the_window_and_the_total_as_separate_labelled_figures()
+    {
+        var report = new SurfacingModalGuard().OnLsTimeout("WaitForConversationFullyIdle", TimeSpan.FromSeconds(600.4),
+            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(30), ServerEndedWait: true, LastStepIsFinishedTool: false));
+
+        Assert.Contains("for the last 30 s (stall window 120 s; 600.4 s since the ask was sent)", report.Hint);
+        // The server's own timeout was the limit here, so the hint must not send the operator to our window.
+        Assert.Contains("raising CLAVITY_AGY_IDLE_STALL_SECONDS would not help", report.Hint);
+        Assert.DoesNotContain("pauses this long, raise", report.Hint);
+        Assert.DoesNotContain("between two steps", report.Hint);
+    }
+
+    [Fact]
+    public void Stall_report_after_a_finished_tool_step_names_the_between_steps_case_and_drops_the_long_step_one()
+    {
+        var report = new SurfacingModalGuard().OnLsTimeout("WaitForConversationFullyIdle", TimeSpan.FromSeconds(600.4),
+            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(120), ServerEndedWait: false, LastStepIsFinishedTool: true));
+
+        Assert.Contains("between two steps", report.Hint);
+        Assert.Contains("modal", report.Hint, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("running a single long step", report.Hint);
+        Assert.Contains("peerFile", report.Hint);
+        Assert.Contains("CLAVITY_AGY_GENERATION_CAP_SECONDS", report.Hint);   // the setting that bounds this wait
+        Assert.DoesNotContain("CLAVITY_AGY_IDLE_STALL_SECONDS", report.Hint);
+        Assert.Contains("Do NOT silently retry", report.Hint);
+    }
+
+    [Fact]
+    public void Stall_report_without_readable_steps_claims_neither_a_lack_of_progress_nor_an_unfinished_reply()
+    {
+        var report = new SurfacingModalGuard().OnLsTimeout("WaitForConversationFullyIdle", TimeSpan.FromSeconds(120),
+            IdleLimit.Stall, new StallContext(TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(120), false, LastStepIsFinishedTool: null));
+
+        Assert.Contains("NOT known whether agy progressed or finished", report.Hint);
+        Assert.DoesNotContain("no agy step progress", report.Hint);
+        Assert.DoesNotContain("not a completed reply", report.Hint);
+    }
 }

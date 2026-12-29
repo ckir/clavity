@@ -24,7 +24,24 @@ public sealed record LsEvent(
     [property: JsonPropertyName("endpoint_src")] string? EndpointSrc = null,
     [property: JsonPropertyName("outcome")] string? Outcome = null,
     [property: JsonPropertyName("call")] string? Call = null,
-    [property: JsonPropertyName("detail")] string? Detail = null);
+    [property: JsonPropertyName("detail")] string? Detail = null,
+    [property: JsonPropertyName("wait")] LsWait? Wait = null);
+
+/// <summary>One wait for agy: how it ended and where agy was then. Numbers only, never step text. The step fields are omitted
+/// when agy's steps could not be read after the wait.</summary>
+/// <param name="Ms">How long this one wait lasted, without the probe after it (the event's <c>dur_ms</c> is the whole ask).</param>
+/// <param name="EndedBy"><c>timer</c> = our stall window or budget ran out, <c>server</c> = agy's server gave up first.</param>
+/// <param name="Steps">Steps in the conversation.</param>
+/// <param name="NewSteps">Steps since the ask was sent, without our own message.</param>
+/// <param name="LastKind">Kind of the last step (14 = user, 15 = assistant, anything else = tool).</param>
+/// <param name="LastStatus">Status of the last step (3 = done, 8 = being generated).</param>
+public sealed record LsWait(
+    [property: JsonPropertyName("ms")] long Ms,
+    [property: JsonPropertyName("ended_by")] string EndedBy,
+    [property: JsonPropertyName("steps")] int? Steps = null,
+    [property: JsonPropertyName("new_steps")] int? NewSteps = null,
+    [property: JsonPropertyName("last_kind")] int? LastKind = null,
+    [property: JsonPropertyName("last_status")] int? LastStatus = null);
 
 /// <summary>
 /// What the server DID and WHEN, kept so a misbehaving ask can be reconstructed afterwards. Three sinks, one line each:
@@ -153,14 +170,14 @@ public sealed class LsEventLog : IDisposable
 
     public void Record(
         string? tool, string phase, long? durMs = null, int? model = null, string? modelSrc = null,
-        string? endpointSrc = null, string? outcome = null, string? detail = null)
+        string? endpointSrc = null, string? outcome = null, string? detail = null, LsWait? wait = null)
     {
         string line;
         try
         {
             line = Format(new LsEvent(
                 _clock().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"),
-                tool, phase, durMs, model, modelSrc, endpointSrc, outcome, CurrentCallId, detail));
+                tool, phase, durMs, model, modelSrc, endpointSrc, outcome, CurrentCallId, detail, wait));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

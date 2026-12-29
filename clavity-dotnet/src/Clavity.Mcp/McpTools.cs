@@ -60,7 +60,7 @@ public class McpTools
         // The step counts go in the message, where they are informative without having to be monotonic.
         var relay = new RelayProgress(p =>
         {
-            _view.Events.Record("agy_ask", "progress", durMs: (long)p.Elapsed.TotalMilliseconds);
+            _view.Events.Record("agy_ask", "progress", durMs: (long)p.Elapsed.TotalMilliseconds, wait: p.Wait);
             progress.Report(new ProgressNotificationValue
             {
                 Progress = p.Window,
@@ -256,9 +256,9 @@ public class McpTools
         {
             events.Record(tool, "start");
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            void End(string outcome, string? detail = null) => events.Record(
+            void End(string outcome, string? detail = null, LsWait? wait = null) => events.Record(
                 tool, "end", durMs: (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome: outcome,
-                detail: detail);
+                detail: detail, wait: wait);
             try
             {
                 var result = await action();
@@ -267,7 +267,7 @@ public class McpTools
             }
             catch (AgyModalHangException ex)
             {
-                End("possible_modal_" + ex.Report.Limit);
+                End("possible_modal_" + ex.Report.Limit, wait: ex.Wait);
                 if (ex.PeerFile is null)
                     return FaultJson(events, new
                     {

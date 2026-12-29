@@ -36,6 +36,7 @@ public sealed class ReviewFindingsTests
     {
         if (OperatingSystem.IsWindows()) return;
         var r = BoundedProcess.Run(Sh("echo out; echo err 1>&2; exit 3"), TimeSpan.FromSeconds(30));
+        Assert.True(r.StdOutComplete);
         Assert.Equal(3, r.ExitCode);
         Assert.False(r.TimedOut);
         Assert.Equal("out", r.StdOut.Trim());
@@ -76,6 +77,7 @@ public sealed class ReviewFindingsTests
         Assert.Equal(0, r.ExitCode);
         Assert.False(r.TimedOut);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"took {clock.Elapsed}");
+        Assert.False(r.StdOutComplete);   // issue 166: "started" was written but is not in StdOut, and the caller can tell
     }
 
     [Fact]

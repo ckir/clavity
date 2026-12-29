@@ -25,4 +25,5 @@ namespace Clavity.Ls;
 /// <param name="TotalSteps">Total steps in agy's trajectory at this probe.</param>
 /// <param name="NewSteps">Steps produced since the ask was sent (already discounting our own injected user step).</param>
 /// <param name="Elapsed">Wall time since the ask was sent.</param>
-public readonly record struct AgyWaitProgress(int Window, int TotalSteps, int NewSteps, TimeSpan Elapsed);
+/// <param name="Wait">The window that just ended, for the event log.</param>
+public readonly record struct AgyWaitProgress(int Window, int TotalSteps, int NewSteps, TimeSpan Elapsed, LsWait Wait);

@@ -173,13 +173,20 @@ CLAUDE_CONFIG_DIR=~/.claude-profiles/test clavity-ls start ~/path/to/your/projec
 - `CLAVITY_AGY_ENDPOINT` — set automatically by `clavity-ls start`; the per-session file agy publishes its endpoint to (the pairing rendezvous). Not normally set by hand.
 - `CLAVITY_AGY_IDLE_MAX_SECONDS` — ceiling on how long `agy_ask` waits for agy to go idle (default 600; the plugin's `.mcp.json` raises it to 1800). Read only when the MCP server starts.
 - `CLAVITY_AGY_IDLE_STALL_SECONDS` — how long agy may show no step progress before `agy_ask` reports `possible_modal` (stall). Default 120; raise it if your work has long single steps.
-- `CLAVITY_AGY_GENERATION_CAP_SECONDS` — how long agy may keep writing ONE long reply (an assistant step visibly still being generated) before `agy_ask` stops extending the wait and reports `possible_modal` (limit `generation_cap`). Default 600; `0` turns the extension off. It never exceeds `CLAVITY_AGY_IDLE_MAX_SECONDS`.
+- `CLAVITY_AGY_GENERATION_CAP_SECONDS` — how long agy may keep writing ONE long reply (an assistant step visibly still being generated) before `agy_ask` stops extending the wait and reports `possible_modal` (limit `generation_cap`). The same limit covers a pause after a finished tool step, while agy works out its next step; if it runs out there, the limit is `stall`. Default 600; `0` turns both extensions off. It never exceeds `CLAVITY_AGY_IDLE_MAX_SECONDS`.
 - `CLAVITY_LS_LOG` — where the server's event log file goes. On by default: `~/.clavity/logs/clavity-ls-<CLAVITY_SESSION_ID>.log`,
   or `clavity-ls-pid<pid>.log` when no session id is set. A directory (existing, or ending in a path separator) gets
   one file per server named the same way; any other value is the file itself, appended to; `off` (any case) writes no
   file. One JSON line per event (`ts`, `tool`, `phase`, `dur_ms`, `model`, `model_src`, `endpoint_src`, `outcome`,
-  `call`, and on an unexpected `error` a message-free `detail`: exception types, file name, first stack frames), flushed per line so a killed server keeps its last event. It never holds a prompt, a reply, or the
-  endpoint file's token. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
+  `call`, and on an unexpected `error` a message-free `detail`: exception types, file name, first stack frames; on a `prune` or `prune_skip` line the folder and the reason), flushed per line so a killed server keeps its last event. It never holds a prompt, a reply, or the
+  endpoint file's token. Each `progress` line of an ask, and the end line of a `possible_modal`, also carries `wait`: how
+  long that one wait lasted (`ms`), what ended it (`ended_by`: `timer` or `server`), and agy's `steps`, `new_steps`,
+  `last_kind` (14 = user, 15 = assistant, anything else = a tool step) and `last_status` (3 = done, 8 = being written) at
+  that moment. `timer` means this server's stall window or total budget ran out; `server` means agy's own server ended the
+  wait early, after 30 s without activity. `new_steps` leaves out the ask itself; the four step fields are missing when
+  agy's steps could not be read. A stall's end line repeats the `wait` of its last `progress` line, unless
+  agy's steps could not be read: that wait has no `progress` line of its own. `prune` and `prune_skip` lines say how many old reply files were deleted, or
+  why they were not, and in which folder. Every call has an id, `p<pid>-<6 digits>`, so `grep <callId> <logPath>` isolates one call.
   A fault reply carries `logPath` (or `logNote` when the log is memory-only) and `callId`; an `agy_status` fault
   carries `LogPath` / `LogNote` / `CallId`; an argument refusal ends with "Logged as <callId> in <path>.". The file is
   capped at 10 MB with one `<name>.old.log` rollover, and files older than 7 days are pruned at server start.

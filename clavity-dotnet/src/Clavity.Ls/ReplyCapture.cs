@@ -6,6 +6,7 @@
 
 
 
+using System.Diagnostics;
 using System.Text;
 using Clavity.Ls.Proto;
 
@@ -24,7 +25,8 @@ public static class ReplyCapture
     /// <summary>Files kept per directory - a COUNT, not an age: a long session would defeat an age rule (D-prune).</summary>
     public const int Keep = 50;
 
-    public static (string? Path, string? Error) Write(string dir, string cascadeId, int firstStepIndex, IReadOnlyList<CascadeStep> delta)
+    public static (string? Path, string? Error) Write(string dir, string cascadeId, int firstStepIndex, IReadOnlyList<CascadeStep> delta,
+        Action<string>? notPruned = null, Action<string, int>? deleted = null)
     {
         try
         {
@@ -41,7 +43,7 @@ public static class ReplyCapture
         }
         finally
         {
-            Prune(dir, Keep);   // after every write ATTEMPT (D-prune)
+            if (Prune(dir, Keep, deleted: deleted) is { } reason) notPruned?.Invoke(reason);   // after every write ATTEMPT (D-prune)
         }
     }
 
@@ -66,22 +68,134 @@ public static class ReplyCapture
         return string.Concat(head, $"\n----- cut: {omitted} characters omitted -----\n", all.AsSpan(tailStart));
     }
 
-    /// <summary>Delete all but the newest <paramref name="keep"/> <c>*.md</c> files. Best-effort: never throws.</summary>
-    public static void Prune(string dir, int keep)
+    /// <summary>How long git may take to list the tracked files. It runs only when there is something to delete.</summary>
+    public static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Delete all but the newest <paramref name="keep"/> <c>*.md</c> files that git does NOT track (issue 166: a user
+    /// may commit replies with <c>git add -f</c>, and deleting those is data loss the consult guard then blames on the peer).
+    /// Tracked files are never deleted and do not count toward <paramref name="keep"/>. Best-effort: never throws. Returns
+    /// null, or the reason why surplus files are still there. <paramref name="deleted"/> gets the folder and the number of files
+    /// really deleted, when there were any.</summary>
+    public static string? Prune(string dir, int keep, Func<ProcessStartInfo, TimeSpan, CommandResult>? run = null,
+        Action<string, int>? deleted = null)
     {
         try
         {
-            if (!Directory.Exists(dir)) return;
-            var surplus = new DirectoryInfo(dir).GetFiles("*.md")
+            if (!Directory.Exists(dir)) return null;
+            var files = new DirectoryInfo(dir).GetFiles("*.md");
+            if (files.Length <= keep) return null;   // nothing can be surplus, so git is not asked
+            // One path for the search and for git. GetFullPath first, because that is how .NET found the files.
+            var (tracked, refusal) = TrackedNames(RealPath(System.IO.Path.GetFullPath(dir)), run ?? BoundedProcess.Run);
+            if (tracked is null) return NotPruned(dir, refusal!);
+            var surplus = files
+                .Where(f => !tracked.Contains(f.Name.Normalize()))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .ThenByDescending(f => f.Name, StringComparer.Ordinal)
-                .Skip(keep);
+                .Skip(keep)
+                .ToList();
+            var failed = 0;
+            Exception? last = null;
             foreach (var f in surplus)
             {
-                try { f.Delete(); } catch { /* best-effort */ }
+                try { f.Delete(); } catch (Exception ex) { failed++; last = ex; /* best-effort */ }
             }
+            if (surplus.Count > failed) deleted?.Invoke(dir, surplus.Count - failed);
+            return last is null ? null : NotPruned(dir, $"{failed} of {surplus.Count} surplus files could not be deleted, last error: {OneLine(last)}");
         }
-        catch { /* best-effort: pruning never fails the ask */ }
+        catch (Exception ex)
+        {
+            return NotPruned(dir, OneLine(ex));   // best-effort: pruning never fails the ask
+        }
+    }
+
+    /// <summary>Names the folder: two are pruned, and the reader has to know which one keeps growing.</summary>
+    public static string NotPruned(string dir, string why) => Clip($"not fully pruned: {dir}: {why}", 600);
+
+    /// <summary>The names git tracks in <paramref name="dir"/>, or null with the reason when that cannot be known. Whether the
+    /// folder is inside a repository is decided by looking for a <c>.git</c> above its real path, never by git's answer: exit code 128 means both
+    /// "no repository" and "repository refused" (dubious ownership), and git says "not a git repository" for a broken
+    /// <c>.git</c> file too. Outside a repository git is not started. A repository that has no <c>.git</c> above the folder
+    /// (a bare one used with --work-tree) is not recognised.</summary>
+    private static (HashSet<string>? Names, string? Refusal) TrackedNames(
+        string dir, Func<ProcessStartInfo, TimeSpan, CommandResult> run)
+    {
+        if (!HasGitAncestor(dir)) return ([], null);
+        string failure;
+        try
+        {
+            var r = run(GitListCommand(dir), GitTimeout);
+            if (r is { ExitCode: 0, TimedOut: false, StdOutComplete: true })
+                // Last path segment, case-insensitive, normalized: a wrong match only keeps a file, a missed one deletes a
+                // committed file. A core.worktree setting can make git print a path instead of a bare name.
+                return (r.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(n => n[(n.LastIndexOf('/') + 1)..].Normalize()).ToHashSet(StringComparer.OrdinalIgnoreCase), null);
+            failure = r.TimedOut ? "git timed out"
+                : !r.StdOutComplete ? "git's output was cut short"
+                // git's own text can quote the repository's files, and this reaches the reply and the log: name the known case only.
+                : r.StdErr.Contains("dubious ownership") ? $"git exited {r.ExitCode}: dubious ownership"
+                : $"git exited {r.ExitCode} (run git ls-files there to see why)";
+        }
+        catch (Exception ex)
+        {
+            failure = OneLine(ex);   // git is not installed or cannot be started
+        }
+        return (null, "tracked files unknown: " + failure);
+    }
+
+    /// <summary><c>git ls-files -z</c> in <paramref name="dir"/>. Inherited <c>GIT_*</c> variables are removed, except the
+    /// GIT_CONFIG ones, which may be what makes git trust the repository: a GIT_DIR that names
+    /// another repository makes git list that one and still exit 0, so no name would match. fsmonitor is off because its daemon can
+    /// hold stdout open.</summary>
+    public static ProcessStartInfo GitListCommand(string dir)
+    {
+        var psi = new ProcessStartInfo("git") { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        foreach (var a in new[] { "-c", "core.fsmonitor=false", "-C", dir, "ls-files", "-z" }) psi.ArgumentList.Add(a);
+        foreach (var k in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)
+                     && !k.StartsWith("GIT_CONFIG", StringComparison.OrdinalIgnoreCase)).ToList())
+            psi.Environment.Remove(k);
+        psi.Environment["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "1";   // else git misses a repository above a mount that HasGitAncestor finds
+        psi.Environment["LC_ALL"] = "C";   // the "dubious ownership" text is looked for in English
+        return psi;
+    }
+
+    private static bool HasGitAncestor(string realPath)
+    {
+        for (var d = realPath; d is not null; d = System.IO.Path.GetDirectoryName(d))
+        {
+            var git = System.IO.Path.Combine(d, ".git");
+            if (Directory.Exists(git) || File.Exists(git)) return true;   // a FILE in a worktree or submodule
+        }
+        return false;
+    }
+
+    /// <summary>The full path with every symbolic link resolved, part by part, as the system does when git enters the folder.
+    /// A path text is not enough: a link may lead into a repository or out of one, and the ".." of a relative link counts from
+    /// where the link really is. Throws on a link cycle.</summary>
+    private static string RealPath(string fullPath)
+    {
+        char[] separators = { System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar };
+        var todo = new Stack<string>();
+        void Push(string path)
+        {
+            foreach (var part in path.Split(separators, StringSplitOptions.RemoveEmptyEntries).Reverse()) todo.Push(part);
+        }
+
+        var at = System.IO.Path.GetPathRoot(fullPath)!;
+        Push(fullPath[at.Length..]);
+        var links = 0;
+        while (todo.TryPop(out var part))
+        {
+            if (part == ".") continue;
+            if (part == "..") { at = System.IO.Path.GetDirectoryName(at) ?? at; continue; }
+            var next = System.IO.Path.Combine(at, part);
+            if (new DirectoryInfo(next).LinkTarget is not { } target) { at = next; continue; }
+            if (++links > 40) throw new IOException($"too many symbolic links: {fullPath}");
+            var root = System.IO.Path.GetPathRoot(target) ?? "";
+            // A relative target counts from the folder that holds the link, which is `at`. On Windows "\x" is rooted without a drive.
+            if (root.Length > 0) at = System.IO.Path.IsPathFullyQualified(target) ? root : System.IO.Path.GetPathRoot(at)!;
+            Push(target[root.Length..]);
+        }
+        return at;
     }
 
     /// <summary>A cascade id becomes part of a file name, so only ASCII letters, digits and '-' are accepted.</summary>
